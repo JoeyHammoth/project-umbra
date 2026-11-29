@@ -62,12 +62,9 @@ Only `wasm` and `cli` are leaves. No cycles; see [docs/ARCHITECTURE.md](docs/ARC
 ## Quickstart
 
 ```bash
-# compute core (no web dependencies; runs natively and compiles to wasm)
-cargo test --workspace
-cargo run -p umbra-cli
-
-# front end
-cd web && npm ci && npm run dev
+make setup
+make check
+cd web && npm run dev
 ```
 
 The design specification, including all the equations, the algorithm portfolio,
