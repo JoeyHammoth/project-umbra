@@ -22,6 +22,10 @@ Everything runs client-side. Static hosting, no accounts, no backend, £0/month.
 > passing ([docs/ROADMAP.md](docs/ROADMAP.md)). A8/A11 close out M3;
 > inference, experiment design and the observatory (M4–M6) are still open.
 
+![UMBRA showing an orange reconstructed density map and a blue Z-score scan for the default scene](docs/assets/lab-default-scene.png)
+
+The default scene pairs the reconstructed density (left) with the scan for local density deficits (right).
+
 ## Why UMBRA?
 
 - **The problem.** Muon tomography is usually taught as a picture — muons pass
