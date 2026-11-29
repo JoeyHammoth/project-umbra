@@ -40,16 +40,16 @@ ci: gate wasm builds on size budget
 
 ## Gates
 
-Every PR must pass, locally and in CI:
+From the repository root, run the local equivalent of the required CI gates:
 
 ```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-bash tools/check-licensing.sh
-bash tools/check-assets.sh
-cd web && npm test && npm run typecheck && npm run build
+make setup
+make check
 ```
+
+The Makefile defines the gate commands used locally and by CI. CI also runs
+benchmark measurements and a standalone WASM build. See
+[Development](docs/DEVELOPMENT.md) for prerequisites.
 
 Run one test rather than the suite while you work:
 

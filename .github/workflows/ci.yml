@@ -60,13 +60,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Formatting
-        run: cargo fmt --all --check
+        run: make fmt
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: make lint
 
       - name: Tests
-        run: cargo test --workspace
+        run: make test
 
       # Records the portfolio's runtime on every run: per-step cost and the
       # wall-clock to a shared fit target, so A1-A4 stay comparable as they land.
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Manifests and fixture provenance
-        run: bash tools/check-licensing.sh
+        run: make licensing
 
   assets:
     name: Asset integrity
@@ -102,7 +102,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Versioned asset manifests
-        run: bash tools/check-assets.sh
+        run: make assets
 
   web:
     name: Web build
@@ -128,7 +128,7 @@ jobs:
       # cache, the plot geometry and the verdict parser before the build step
       # spends minutes compiling Rust.
       - name: Unit tests
-        run: npm test
+        run: make -C .. web-test
 
       # `npm run build` compiles the compute core to WASM first, so the web job
       # needs the same target and a `wasm-bindgen` that matches Cargo.lock.
@@ -146,7 +146,7 @@ jobs:
           tool: wasm-bindgen@0.2.130
 
       - name: Typecheck and build
-        run: npm run build
+        run: make -C .. web-build
 
       # Spec §7.7 budgets the landing route's JavaScript at 250 KB gzip and the
       # wasm core at 700 KB. Until this step existed both were documented and
@@ -154,14 +154,14 @@ jobs:
       # found by a reader rather than by a build. It reads the `dist/` the step
       # above produced, so the numbers are this build's, not an estimate.
       - name: Payload budgets
-        run: npm run check:budget
+        run: make -C .. web-budget
 
       # The unit tests run the boundary against fakes. This runs it in Chrome:
       # a worker that cannot load, a transfer list that drops the buffers or an
       # IndexedDB that never stores anything would otherwise only be visible by
       # eye. `ubuntu-latest` ships Chrome, so the check finds it on PATH.
       - name: Browser round trip
-        run: npm run check:browser
+        run: make -C .. web-browser
 
   # Spec §7 publishes the calibration report as an artifact: the LEE curve, its
   # agreement with the Monte Carlo tail, and the seeds that produced both.

@@ -7,12 +7,13 @@
 | Rust | stable (pinned by `rust-toolchain.toml`) | compute core |
 | `wasm32-unknown-unknown` target | — | building `umbra-wasm` |
 | Node.js | 20.19+ or 22.12+ (22 LTS used in CI) | front end — Vite 8's `engines` floor |
+| GNU Make | available on `PATH` | local gate commands |
+| Chrome or Chromium | available on `PATH` or set `CHROME_PATH` | browser round-trip check |
 | `wasm-bindgen-cli` | matches the crate version | local `.wasm` bundles |
 | Python | 3.10+ | reference oracle and table generation |
 
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli
+make setup
 ```
 
 ## Commands
@@ -52,25 +53,13 @@ oracle parity tests compare against. Do not import it into the build.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and PR:
+Run `make check` from the repository root. It checks Rust formatting and lint,
+runs the native tests, verifies licensing and asset manifests, then tests and
+builds the web app and checks its payload budgets and browser round trip.
+Use `make fmt`, `make lint`, `make test`, or `make web` for a narrower run.
 
-1. `cargo fmt --all --check`
-2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace`
-4. `cargo build -p umbra-wasm --target wasm32-unknown-unknown`
-5. `bash tools/check-licensing.sh` — every manifest declares a licence; every
-   non-Rust file under `crates/*/tests/` is registered in
-   `tools/fixture-origins.txt` (a `third-party` fixture must also be named in
-   `THIRD-PARTY-NOTICES.md`, where its notice lives); and every file under
-   `web/public/` is covered by a row of the spec's §8.4 asset inventory whose
-   licence is one this repo may ship
-6. `bash tools/check-assets.sh` — every versioned asset directory matches its
-   `manifest.json`: listed files exist at the recorded byte length and SHA-256,
-   nothing unlisted has appeared beside them, and a manifest that cannot be
-   parsed in full fails rather than silently checking nothing
-7. `npm install --no-audit --no-fund && npm run build` in `web/`
-
-Gates are not advisory: fix the cause, never the assertion.
+CI calls the same Make targets in separate jobs. It also records timings for
+the portfolio and scan benchmarks and runs a standalone WASM compilation.
 
 ## Offline tooling
 
