@@ -11,7 +11,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A4 ★ | Reference-anchored one-sided sparse deviation (FISTA) | `umbra-recon` | `SparseDeviation` implemented: monotone FISTA, closed-form one-sided prox, void and inclusion modes |
 | A5 | Plug-and-play with a learned denoiser (ONNX) | `umbra-recon` + web worker | not started (stretch) |
 | A6 ★ | Profile-likelihood scan, Asimov, Euler-characteristic LEE | `umbra-stats` | `scan` + `refine_lrt` implemented; the LEE calibration is #15 |
-| A7 ★ | Parametric Bayesian void inversion: analytic chords, MCMC, nested sampling | `umbra-infer` | chords and the ensemble sampler implemented; nested-sampling evidence not started |
+| A7 ★ | Parametric Bayesian void inversion: analytic chords, MCMC, nested sampling | `umbra-infer` | chords, ensemble sampler and slice-sampling nested evidence implemented |
 | A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast |
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | utility + greedy implemented, no Asimov oracle yet |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, Lanczos modes, coverage roses | `umbra-vis` | Fisher diagonal implemented |
@@ -487,9 +487,26 @@ voids, 40/40 converged and the 16–84th percentile intervals covered
 **154 of 240** parameters, **64.2%**, against the nominal 68.27%. That is
 parameter coverage, not the voxel-σ coverage the Laplace bars were measured on
 (7.1%); the two are different objects, and comparing them directly would be the
-category error the roadmap's exit criterion is careful about. Nested-sampling
-evidence, the Bayes factor and its "different question from Z" warning are still
-open on #18.
+category error the roadmap's exit criterion is careful about.
+
+**Evidence** is nested sampling over the same unit cube, with slice moves rather
+than the stretch move: a dead point must be replaced by a draw from the prior
+*truncated* at its likelihood, which is what a slice can do and a posterior
+sampler cannot. The check is a brute-force grid, not a self-consistency test: on
+three independent Gaussian parameters (mean 0.5, sd 0.1) the nested `ln Z` agrees
+with a 140³ midpoint grid and with `3 ln(0.1√(2π))` to better than 0.2, at
+`live = 400` and `lnZ_err ≈ 0.11 ≈ √(H/N)`. The flat-likelihood case returns the
+prior volume, `ln Z = 0`. For the injected void above, `ln Z = −199567 ± 0.39`
+after 2728 dead points and the Bayes factor against no void is `ln BF = 433`.
+That number answers a different question from A6's frequentist `Z` — it compares
+two models' predictive performance — and the doc comment on
+`Problem::log_bayes_factor` says so where a caller will read it.
+
+**Cost** is measured, not assumed: one likelihood for 4050 rays takes **0.455 ms**
+in release (112 ns/ray), inside the spec's 1 ms. The first version took 1.07 ms
+because it evaluated `ln μ` per ray; `Σ n ln λ0` is constant in θ, so dropping it
+removed one `ln` per ray and halved the cost. `crates/umbra-infer/tests/coverage.rs`
+keeps the bound as an assertion under `--release --ignored`.
 
 ## Why these, and how they relate
 

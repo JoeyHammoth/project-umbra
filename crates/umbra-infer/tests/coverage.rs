@@ -94,6 +94,116 @@ fn euler_quat(angles: [f32; 3]) -> Quat {
     )
 }
 
+/// The spec's cost criterion: one likelihood for 4k rays under 1 ms.
+///
+/// Release only, because a debug build's chord arithmetic is not the number the
+/// criterion is about. It prints the measurement and asserts the bound, so a
+/// regression that doubles the cost fails rather than being read as noise.
+#[test]
+#[ignore = "a measurement: run with --release -- --ignored --nocapture"]
+fn a_4k_ray_likelihood_costs_under_a_millisecond() {
+    let rays = beam(45); // 2 × 45² = 4050 rays
+    assert!(rays.len() >= 4000);
+    let lambda0 = vec![1000.0f32; rays.len()];
+    let counts = vec![1000.0f32; rays.len()];
+    let prior = VoidPrior {
+        centre: [Bounds {
+            min: -1.0,
+            max: 1.0,
+        }; 3],
+        semi: [Bounds { min: 0.1, max: 0.8 }; 3],
+        with_null_model: false,
+    };
+    let problem = Problem {
+        rays: &rays,
+        lambda0: &lambda0,
+        counts: &counts,
+        contrast_per_m: CONTRAST,
+        prior,
+        angles: Bounds {
+            min: -0.2,
+            max: 0.2,
+        },
+    };
+    let unit = [0.5f64; DIMENSIONS];
+    // Warm the branch predictor and the page cache out of the measurement.
+    for _ in 0..10 {
+        std::hint::black_box(problem.log_posterior(&unit));
+    }
+    let repeats = 200;
+    let started = std::time::Instant::now();
+    for _ in 0..repeats {
+        std::hint::black_box(problem.log_posterior(&unit));
+    }
+    let each = started.elapsed().as_secs_f64() / f64::from(repeats);
+    println!(
+        "A7 likelihood: {:.3} ms per evaluation for {} rays ({:.1} ns/ray)",
+        each * 1e3,
+        rays.len(),
+        each * 1e9 / rays.len() as f64
+    );
+    assert!(
+        each < 1e-3,
+        "one likelihood took {:.3} ms for {} rays, over the 1 ms budget",
+        each * 1e3,
+        rays.len()
+    );
+}
+
+/// The Bayes factor the sampler's evidence implies: does the data prefer a void
+/// to no void at all, and by how much?
+#[test]
+#[ignore = "a measurement: run with --release -- --ignored --nocapture"]
+fn the_void_model_is_preferred_over_the_null() {
+    let truth = VoidParams {
+        c: [0.05, -0.05, 0.0],
+        semi: [0.45; 3],
+        angles: [0.0; 3],
+    };
+    let rays = beam(10);
+    let lambda0 = vec![LAMBDA0; rays.len()];
+    let primitive = Primitive::Ellip {
+        c: truth.c,
+        semi: truth.semi,
+        rot: euler_quat(truth.angles),
+    };
+    let counts: Vec<f32> = rays
+        .iter()
+        .map(|ray| {
+            let length = chord_len(&primitive, ray.origin, ray.dir);
+            LAMBDA0 * (CONTRAST * length).exp()
+        })
+        .collect();
+    let problem = Problem {
+        rays: &rays,
+        lambda0: &lambda0,
+        counts: &counts,
+        contrast_per_m: CONTRAST,
+        prior: VoidPrior {
+            centre: [Bounds {
+                min: -1.0,
+                max: 1.0,
+            }; 3],
+            semi: [Bounds { min: 0.1, max: 0.8 }; 3],
+            with_null_model: true,
+        },
+        angles: Bounds {
+            min: -0.2,
+            max: 0.2,
+        },
+    };
+    let evidence = problem.log_evidence(100, 11, 50_000);
+    let log_bf = problem.log_bayes_factor(&evidence);
+    println!(
+        "A7 evidence: lnZ = {:.2} ± {:.2} over {} iterations, ln Bayes factor vs null = {:.2}",
+        evidence.log_z, evidence.log_z_err, evidence.iterations, log_bf
+    );
+    assert!(
+        log_bf > 0.0,
+        "the injected void must be preferred to no void"
+    );
+}
+
 #[test]
 #[ignore = "a measurement: run with --release -- --ignored --nocapture"]
 fn injection_coverage_of_the_ensemble_intervals() {
