@@ -336,9 +336,12 @@ jobs:
       contents: read
       issues: write
     # Shards must not cancel each other, and a merge must not cancel a shard:
-    # the run that has spent 70 minutes is the only one with its numbers.
+    # the run that has spent 70 minutes is the only one with its numbers. The
+    # shard is part of the group because a concurrency group holds at most one
+    # running and one *pending* job: with a per-ref group the third shard to
+    # arrive cancels the second, which is exactly what the first dispatch did.
     concurrency:
-      group: sbc-calibration-${{ github.ref }}
+      group: sbc-calibration-${{ github.ref }}-${{ matrix.shard }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
