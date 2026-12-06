@@ -85,6 +85,14 @@ class FakeCore implements ComputeCore {
     return { density: this.density, iterations, objective: this.reconObjective };
   }
 
+  sigmaMap = new Float32Array([0.11, Number.NaN]);
+
+  uncertainty(countsKey: string, solver: string) {
+    this.throwIfFailing();
+    this.calls.push(`uncertainty ${countsKey} ${solver}`);
+    return { sigma: this.sigmaMap, unconstrained: 1, converged: true };
+  }
+
   scan(countsKey: string, scalesVoxels: number[], profileNuisances: boolean) {
     this.throwIfFailing();
     this.calls.push(`scan ${countsKey} ${scalesVoxels.join(',')} ${profileNuisances}`);
@@ -248,6 +256,26 @@ test('recon transfers the density it reconstructed and reports its objective', (
   assert.equal(result.iterations, 12);
   assert.equal(result.objective, -123.5);
   assert.deepEqual(core.calls, ['recon counts-key a2-poisson-map beta=1000,memory=8 12']);
+});
+
+test('uncertainty transfers the sigma map and says which voxels it cannot constrain', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('UNCERTAINTY', { countsKey: 'counts-key', solver: 'a2-poisson-map' }),
+  );
+
+  const { result, transfer } = asResult<{
+    sigma: Float32Array;
+    unconstrained: number;
+    converged: boolean;
+  }>(event);
+  assert.equal(result.sigma, core.sigmaMap, 'the map is handed over, not copied');
+  assert.equal(transfer?.[0], result.sigma.buffer, 'the transfer list names that buffer');
+  assert.equal(result.unconstrained, 1);
+  assert.equal(result.converged, true);
+  assert.ok(Number.isNaN(result.sigma[1]), 'an unconstrained voxel stays NaN');
+  assert.deepEqual(core.calls, ['uncertainty counts-key a2-poisson-map']);
 });
 
 test('a solver with no objective reports null rather than a missing field', () => {
