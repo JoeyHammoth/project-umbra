@@ -11,7 +11,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A4 ★ | Reference-anchored one-sided sparse deviation (FISTA) | `umbra-recon` | `SparseDeviation` implemented: monotone FISTA, closed-form one-sided prox, void and inclusion modes |
 | A5 | Plug-and-play with a learned denoiser (ONNX) | `umbra-recon` + web worker | not started (stretch) |
 | A6 ★ | Profile-likelihood scan, Asimov, Euler-characteristic LEE | `umbra-stats` | `scan` + `refine_lrt` implemented; the LEE calibration is #15 |
-| A7 ★ | Parametric Bayesian void inversion: analytic chords, MCMC, nested sampling | `umbra-infer` | parameterisation only |
+| A7 ★ | Parametric Bayesian void inversion: analytic chords, MCMC, nested sampling | `umbra-infer` | chords and the ensemble sampler implemented; nested-sampling evidence not started |
 | A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast |
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | utility + greedy implemented, no Asimov oracle yet |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, Lanczos modes, coverage roses | `umbra-vis` | Fisher diagonal implemented |
@@ -455,6 +455,41 @@ which is the difference the previous FAIL did not have.
 What no unit test can pin is the spec's calibration target itself — the global
 rate at the model's `3σ` threshold, with the Wilson interval its exceedances
 imply. That is the campaign's verdict, not the suite's, and #15 tracks it.
+
+### A7: the parametric void
+
+A7 does not reconstruct a volume; it infers nine numbers — centre, semi-axes and
+Z-Y-X Euler angles — under an ellipsoid model. The forward model is the chord of
+`chords::chord_len`: a ray crossing the void passes `ℓ(θ)` metres less rock, so
+its expected counts are `λ0 exp(κ ℓ)`, and one likelihood evaluation costs
+`O(rays)` closed-form intersections with no voxelisation.
+
+The sampler is Goodman & Weare's affine-invariant stretch move over the unit
+cube the priors map to, which keeps nine parameters with three different units
+from needing nine tuned step sizes. Two things are deliberate rather than
+default. First, **the initial ensemble is seeded by a coordinate hill-climb**,
+not drawn across the prior: this posterior sits roughly 1.2 × 10³ nats above a
+random prior draw, and an ensemble spread over the whole box samples the prior
+instead of climbing — every uphill stretch proposal is rejected, and the chain
+settles at the prior's own width (measured before the fix: the recovered
+y-centre sat at 0.42 against an injected −0.1). Seeding a tight ball around the
+climbed point fixes it without touching the target. Second, **the diagnostics
+are a gate**: `Ensemble::summary` returns `None` unless split-`R̂` ≤ 1.1, and
+`tau` reports the integrated autocorrelation time by Sokal's window. A wide
+interval from an unmixed chain is a confident answer to the wrong question.
+
+On a synthetic two-beam scene (450 rays, λ₀ = 1000, κ = 0.4 m⁻¹, exact Poisson
+counts) the sampler recovers the injected centre to within 0.015 m and the
+semi-axes to within 0.02 m, with split-`R̂` = 1.00 and τ ≈ 1.3. The question #108
+could not answer — do the intervals cover at their stated rate? — is measured in
+`crates/umbra-infer/tests/coverage.rs` (`--release --ignored`): over 40 random
+voids, 40/40 converged and the 16–84th percentile intervals covered
+**154 of 240** parameters, **64.2%**, against the nominal 68.27%. That is
+parameter coverage, not the voxel-σ coverage the Laplace bars were measured on
+(7.1%); the two are different objects, and comparing them directly would be the
+category error the roadmap's exit criterion is careful about. Nested-sampling
+evidence, the Bayes factor and its "different question from Z" warning are still
+open on #18.
 
 ## Why these, and how they relate
 
