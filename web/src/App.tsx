@@ -37,6 +37,18 @@ const LEE_U0 = 2.5;
  */
 const TOY_CHOICES = [50, 200, 500, 1000];
 
+/** The grid the scene's density is rasterised on, for overlays. */
+const SCENE_GRID = (
+  JSON.parse(sceneJson) as { grid: { origin_m: [number, number]; h_m: number } }
+).grid;
+
+/** Midpoint of one axis' flattened `[min, max]` interval. */
+function midpoint(flat: Float32Array, axis: number): number {
+  const low = flat[axis * 2] ?? Number.NaN;
+  const high = flat[axis * 2 + 1] ?? Number.NaN;
+  return (low + high) / 2;
+}
+
 /** Median and 16–84th percentile of a flattened `[min, max, …]` interval. */
 function flattenedInterval(flat: Float32Array, axis: number): string {
   const low = flat[axis * 2] ?? Number.NaN;
@@ -83,6 +95,9 @@ type BuildState =
         acceptance: number;
         converged: boolean;
         samples: number;
+        logBayesFactor: number | null;
+        /** Round trip of the task, including the nested evidence run. */
+        ms: number;
       };
       steps: number;
       objective: number | null;
@@ -288,6 +303,7 @@ export function App() {
           walkers: 20,
           steps: 400,
         };
+        const mcmcStarted = performance.now();
         const mcmc = await bus.submit({
           id: crypto.randomUUID(),
           kind: 'MCMC',
@@ -295,6 +311,7 @@ export function App() {
           priority: 0,
           payload: mcmcPayload,
         });
+        const mcmcMs = performance.now() - mcmcStarted;
 
         // The look-elsewhere correction: the same bank over background-only toys
         // drawn from the λ⁰ the data was tested against. Without it the page
@@ -337,6 +354,8 @@ export function App() {
               acceptance: mcmc.acceptance as number,
               converged: mcmc.converged as boolean,
               samples: (mcmc.samples as Float32Array).length / 9,
+              logBayesFactor: (mcmc.logBayesFactor as number | null | undefined) ?? null,
+              ms: mcmcMs,
             },
             steps: recon.iterations,
             objective: recon.objective,
@@ -401,6 +420,18 @@ export function App() {
           sigma={shown?.sigma ?? null}
           sigmaUnconstrained={shown?.sigmaUnconstrained ?? 0}
           sigmaConverged={shown?.sigmaConverged ?? true}
+          gridOrigin={SCENE_GRID.origin_m}
+          gridH={SCENE_GRID.h_m}
+          voidEllipse={
+            shown?.mcmc.converged
+              ? {
+                  x: midpoint(shown.mcmc.centre, 0),
+                  y: midpoint(shown.mcmc.centre, 1),
+                  rx: midpoint(shown.mcmc.semi, 0),
+                  ry: midpoint(shown.mcmc.semi, 1),
+                }
+              : null
+          }
           width={shown?.grid ?? 1}
           summary={
             shown
@@ -426,10 +457,15 @@ export function App() {
             data-testid="mcmc"
             data-r-hat={shown.mcmc.rHat}
             data-converged={shown.mcmc.converged}
+            data-ms={shown.mcmc.ms}
           >
             {shown.mcmc.converged
               ? `A7 fits one axis-aligned ellipse to the same counts: centre x = ${flattenedInterval(shown.mcmc.centre, 0)} m, y = ${flattenedInterval(shown.mcmc.centre, 1)} m; semi-axes ${flattenedInterval(shown.mcmc.semi, 0)} m and ${flattenedInterval(shown.mcmc.semi, 1)} m (16–84th percentile, ${shown.mcmc.samples} samples). Split-R̂ = ${shown.mcmc.rHat.toFixed(2)}, τ = ${shown.mcmc.tau.toFixed(1)}, acceptance ${(shown.mcmc.acceptance * 100).toFixed(0)}%. The scene's void is a capsule, so this ellipse is an approximation rather than a reparameterisation; the out-of-plane parameters are fixed, because the built operator is a 2-D slice.`
-              : `A7's chain did not converge (split-R̂ = ${shown.mcmc.rHat.toFixed(2)}), so it reports no posterior rather than a wide interval from a chain that has not mixed.`}
+              : `A7's chain did not converge (split-R̂ = ${shown.mcmc.rHat.toFixed(2)}), so it reports no posterior rather than a wide interval from a chain that has not mixed.`}{' '}
+            {shown.mcmc.logBayesFactor === null
+              ? 'The no-void model is degenerate here, so no Bayes factor is quoted.'
+              : `ln BF against no void = ${shown.mcmc.logBayesFactor.toFixed(1)}. A Bayes factor compares the two models' predictive performance; it answers a different question from the scan's Z, and the two can disagree without either being wrong.`}{' '}
+            The posterior and its nested evidence took {Math.round(shown.mcmc.ms)} ms here, round trip.
           </p>
         ) : null}
         {shown ? (

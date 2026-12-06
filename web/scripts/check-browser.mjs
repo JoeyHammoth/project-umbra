@@ -326,8 +326,15 @@ async function main() {
         if (!context) return { found: true, width: canvas.width, height: canvas.height, lit: -1 };
         const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let lit = 0;
-        for (let i = 0; i < pixels.length; i += 4) { if (pixels[i] > 0) lit += 1; }
-        return { found: true, width: canvas.width, height: canvas.height, lit };
+        let grey = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] > 0) lit += 1;
+          // The ellipse's antialiased stroke lands on the grey axis; the density
+          // ramp is coloured, so equal channels above black can only be it.
+          const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+          if (r === g && g === b && r > 60) grey += 1;
+        }
+        return { found: true, width: canvas.width, height: canvas.height, lit, grey };
       })()`,
       returnByValue: true,
     });
@@ -345,6 +352,17 @@ async function main() {
         `the density canvas painted ${String(drawn.lit)} of ${EXPECTED.litVoxels} voxels`,
       );
     }
+    // Neutral grey is not in the density ramp; only A7's fitted ellipse is. A
+    // missing overlay leaves the field intact, so brightness alone cannot catch
+    // it.
+    // The scene's void is ~1 m across on a 0.5 m grid, so the fitted contour is
+    // a small antialiased ring: a handful of pixels, not a large one. Zero is
+    // the failure this catches.
+    if (!(drawn.grey >= 4)) {
+      throw new Error(
+        `the density canvas has ${String(drawn.grey)} grey pixels; the fitted ellipse was not stroked`,
+      );
+    }
 
     // A7's posterior is a paragraph, but the convergence flag is the claim: a
     // chain that failed its gate must say so rather than print an interval.
@@ -356,6 +374,7 @@ async function main() {
           found: true,
           converged: card.dataset.converged,
           rHat: Number(card.dataset.rHat),
+          ms: Number(card.dataset.ms),
           text: card.textContent || '',
         };
       })()`,
@@ -373,6 +392,14 @@ async function main() {
     }
     if (!mcmc.text.includes('Split-R̂')) {
       throw new Error(`the MCMC card does not state its diagnostics: ${mcmc.text.slice(0, 120)}`);
+    }
+    if (!mcmc.text.includes('Bayes factor')) {
+      throw new Error(`the MCMC card does not quote its Bayes factor: ${mcmc.text.slice(0, 160)}`);
+    }
+    // The evidence runs inside this task, so its cost is the task's: a page
+    // load that suddenly spends seconds here should fail rather than be slow.
+    if (!(mcmc.ms > 0 && mcmc.ms < 5000)) {
+      throw new Error(`the MCMC task took ${String(mcmc.ms)} ms`);
     }
 
     // The σ map is a third canvas. Black is not a colour from its ramp: the
@@ -653,7 +680,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}]`;
+    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

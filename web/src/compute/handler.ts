@@ -107,6 +107,8 @@ export interface ComputeCore {
     tau: number;
     acceptance: number;
     converged: boolean;
+    logEvidence?: number;
+    logBayesFactor?: number;
   };
   /**
    * The A6 score scan over stored counts. `scalesVoxels` are the template radii,
@@ -330,7 +332,8 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             tau: outcome.tau,
             acceptance: outcome.acceptance,
             converged: outcome.converged,
-            logEvidence: null,
+            logEvidence: outcome.logEvidence ?? null,
+            logBayesFactor: outcome.logBayesFactor ?? null,
           },
           transfer: [
             transferable(outcome.samples),

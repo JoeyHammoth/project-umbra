@@ -522,6 +522,18 @@ axis-aligned ellipse, so the card states that it is an approximation and prints
 split-`R̂` and τ beside the intervals. The task is gated the same way as the
 native sampler: a chain above `R̂ = 1.1` reports no interval at all.
 
+The same task computes the evidence, so the Bayes factor is shown rather than
+left in a doc comment: 64 live points over the same prior and likelihood, and
+`ln BF` against no void printed with the warning that it answers a different
+question from A6's `Z`. At this scene size the whole task — 400-step ensemble
+plus 4000-iteration nested run over 32 rays — takes **0.5–0.6 s** round trip in
+the browser check (604 ms and 530 ms on two runs), which is why it did not need to be split into a second task with
+progress events: a sub-second call has no progress to report. The fitted
+ellipse's median is also stroked on the density view as a white dashed contour;
+at 0.5 m voxels a 1 m void is about two voxels across, so the contour is a few
+antialiased pixels, and the browser check counts them (a missing overlay and a
+black canvas both fail it).
+
 ## Why these, and how they relate
 
 The classical muography method is filtered back projection, which assumes
