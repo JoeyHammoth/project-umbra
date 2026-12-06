@@ -102,14 +102,14 @@ can respect in 15 minutes.
 - [x] Observatory: detector placement — a pointer drag and a native range slider that are the same control, the position printed and announced in a `role="status"` line, and the schematic, fan and expected counts rebuilt in **20.7 ms** measured against a 100 ms budget — and the muon rain animated over 60 frames at **1.2 ms per frame** measured against 16.7 ms, both with `prefers-reduced-motion: reduce` honoured. Still open: WebGL, and frame rates measured on a device rather than in headless Chrome
 - View controls beyond a plain density image (Detect, Design, Characterise tabs)
 - Corner plot; posterior volume
-- Shareable URL codec; PWA; degraded modes (WebGPU → WebGL2 → static)
+- [x] Shareable URL and offline load: the fragment carries the §8.1 scene document verbatim (base64url) and the exposure, written on every settled change and replaced rather than pushed, so a copied address is always the universe on screen. The browser check reloads from that fragment and reads the moved detector back — a codec that never reached the address bar fails there. A runtime-caching service worker and a manifest make a second visit work with no network at all: the check switches Chrome offline, reloads, and requires the pipeline to report "Assembled", which a cached document alone cannot fake. Warm-cache revisits also stopped depending on worker state: the first chain after a load rebuilds the operator, counts and fit, because a cached `RECON` carries data and not the fit that `UNCERTAINTY`, `SCAN` and `MCMC` read. Still open: degraded modes (WebGPU → WebGL2 → static)
 
 Exit criteria: slider-driven updates within budget; shareable URL reproduces the
 scene and the counts exactly.
 
 ## M6 — Hardening and release
 
-- Accessibility to Lighthouse ≥ 95, keyboard-complete, reduced motion honoured
+- Accessibility: Lighthouse **100/100** on the shipped build (`lighthouse@12 --only-categories=accessibility`, no failing audits), and reduced motion honoured by the rain and the Observatory. The controls are native (range, select, button) and the Observatory's slider is the path the browser check drives, so focus order exists rather than being simulated — but no end-to-end keyboard audit is in CI, so "keyboard-complete" is not claimed
 - Payload budgets enforced in CI; benchmark regression thresholds
 - Calibration report published (coverage, SBC, LEE)
 - GitHub Pages deployment with a reproducible build
