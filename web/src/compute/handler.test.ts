@@ -34,6 +34,20 @@ class FakeCore implements ComputeCore {
   alphaMap = new Float32Array([0.1, 0.31]);
   reconObjective: number | undefined = -123.5;
   failure: unknown = null;
+  eventTracks = new Float32Array(9 * 3);
+  eventCounts = new Uint32Array([2, 1]);
+
+  eventMc(systemKey: string, seed: bigint, tracks: number) {
+    this.throwIfFailing();
+    this.calls.push(`event-mc ${systemKey} ${seed} ${tracks}`);
+    return {
+      tracks: this.eventTracks,
+      counts: this.eventCounts,
+      stride: 9,
+      generated: tracks,
+      survivors: 3,
+    };
+  }
 
   buildSystem(systemKey: string, sceneJson: string) {
     this.throwIfFailing();
@@ -437,15 +451,39 @@ test('the look-elsewhere calibration transfers its curve and keeps the scan it c
 
 test('a stage still without an entry point is an error event, not a thrown exception', () => {
   const core = new FakeCore();
-  const event = handleTask(
-    core,
-    request('EVENT_MC', { sceneKey: 'scene', seed: '1', tracks: 4 }),
-  );
+  const event = handleTask(core, request('PSF', { systemKey: 'scene', voxel: 12 }));
 
   const { code, message } = asError(event);
   assert.equal(code, 'unimplemented');
-  assert.match(message, /EVENT_MC/);
+  assert.match(message, /PSF/);
   assert.deepEqual(core.calls, [], 'the core is never called');
+});
+
+test('EVENT_MC transfers the packed tracks and their histogram', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('EVENT_MC', { sceneKey: 'scene', seed: '7', tracks: 64 }),
+  );
+
+  const { result, transfer } = asResult<{
+    tracks: Float32Array;
+    counts: Uint32Array;
+    stride: number;
+    generated: number;
+    survivors: number;
+  }>(event);
+  assert.equal(result.tracks, core.eventTracks, 'the buffer is handed over, not rebuilt');
+  assert.equal(result.counts, core.eventCounts);
+  assert.equal(result.stride, 9, 'the renderer reads the stride rather than assuming it');
+  assert.equal(result.generated, 64, 'draws, not survivors');
+  assert.equal(result.survivors, 3);
+  assert.deepEqual(
+    transfer,
+    [core.eventTracks.buffer, core.eventCounts.buffer],
+    'both buffers travel by reference',
+  );
+  assert.deepEqual(core.calls, ['event-mc scene 7 64']);
 });
 
 test('a core fault becomes a coded error event with its message intact', () => {

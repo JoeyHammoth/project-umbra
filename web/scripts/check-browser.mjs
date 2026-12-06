@@ -55,8 +55,8 @@ const EXPECTED = {
   voxel: 529,
   peakAlpha: 1.0,
   // One per completed stage: BUILD_SYSTEM, EXPECTED, SIMULATE, RECON,
-  // UNCERTAINTY, SCAN, MCMC, LEE_CALIB.
-  records: 8,
+  // UNCERTAINTY, SCAN, MCMC, LEE_CALIB, EVENT_MC.
+  records: 9,
   /** Toys the page's look-elsewhere calibration runs; see `LEE_TOYS` in App. */
   leeToys: 200,
   // Every voxel of a 32 x 32 grid carries a value, so every pixel is painted.
@@ -468,6 +468,43 @@ async function main() {
       );
     }
 
+    // A12's rain is the only stage whose result is individuals rather than a
+    // field. A canvas that exists but never painted passes every other check, so
+    // the pixels are read back: the sampler ran, and the tracks reached it.
+    const rain = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const canvas = document.querySelector('canvas[data-testid="rain"]');
+        if (!canvas) return { found: false };
+        const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        let lit = 0;
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
+        return {
+          found: true,
+          width: canvas.width,
+          height: canvas.height,
+          drawn: Number(canvas.dataset.drawn),
+          survivors: Number(canvas.dataset.survivors),
+          lit,
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const drew = rain.result?.result?.value;
+    if (!drew?.found) {
+      throw new Error('the page has no rain canvas\n' + diagnostics(client, logLines));
+    }
+    if (drew.width !== 32 || drew.height !== 32) {
+      throw new Error(
+        `the rain canvas is ${drew.width} x ${drew.height}, not the 32 x 32 grid`,
+      );
+    }
+    if (!(drew.survivors > 0)) {
+      throw new Error(`the muon sample produced ${String(drew.survivors)} survivors`);
+    }
+    if (!(drew.lit > 0)) {
+      throw new Error('the rain canvas never painted a track');
+    }
+
     // The look-elsewhere stage is what turns a local Z into a statement about
     // the whole search. It must be about the same peak the scan reported: a
     // calibration paired with another dataset would still print a plausible
@@ -680,7 +717,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}]`;
+    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

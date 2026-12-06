@@ -16,7 +16,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | pose oracle, greedy plan and worst-case rule; 500 candidates in 0.80 s |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, inverse-iteration modes, coverage roses | `umbra-vis` | all five views implemented and tested; PSF < 50 ms/voxel |
 | A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; the recorded campaign says the bars are too narrow (see §A11) |
-| A12 | Event-level muon Monte Carlo | `umbra-physics` | not started |
+| A12 | Event-level muon Monte Carlo | `umbra-physics` | `event_mc` implemented: cut-flux-weighted cell choice, energy drawn from `Φ(>E)`, survival against `E_min(X)`; 10⁶ events match λ at χ² 23.1/14 (p = 0.059); 65 536 events in 93 ms |
 | A13 ★ | Amortised SBI (NPE) via ONNX, validated with SBC/TARP | offline + `umbra-infer` | not started (stretch) |
 
 ## Measured the same way
@@ -533,6 +533,70 @@ ellipse's median is also stroked on the density view as a white dashed contour;
 at 0.5 m voxels a 1 m void is about two voxels across, so the contour is a few
 antialiased pixels, and the browser check counts them (a missing overlay and a
 black canvas both fail it).
+
+### A12: event-level Monte Carlo
+
+`λ` is a closed form, so nothing in the pipeline up to here would notice if the
+arrival process it describes were wrong. `umbra_physics::event_mc` samples that
+process instead: pick a ray cell, draw the muon's energy from the flux, look up
+the opacity its cell crosses, and keep the event when the energy clears
+`E_min(X)`. The survivors per cell are then `Binomial(n_i, p_i)` with
+`p_i = Φ(>E_min)/Φ(>E_cut)`, whose expectation is proportional to `k_i p_i` —
+which is `λ`.
+
+Two details are measured rather than assumed, and both were wrong first.
+
+**The cell weight carries the cut flux.** Picking a cell by acceptance `k_i`
+alone looks right and is not: each cell's spectrum is normalised by its *own*
+`Φ(>E_cut, θ_i)`, so with the cut at 1 GeV the zenith leaked into the shape and a
+million-event χ² read **6063** on 14 degrees of freedom. Weighting by
+`k_i Φ(>E_cut, θ_i)` — how often the sky sends a muon above the cut through that
+cell — brought it to 490, and the rest was the energy sampler.
+
+**The cut belongs at the table floor.** With `E_cut = 1 GeV`, a cell that clips
+a corner of the grid crosses about 1 m of rock, so its `E_min` is 0.6 GeV — below
+the cut. Every event it draws is above its threshold, its survival saturates at
+one, and its share of survivors is over-stated against `λ` by
+`Φ(>0.6)/Φ(>1) ≈ 1.18`. The default cut is 0.1 GeV, the table's own floor, which
+no `E_min` in this app's scenes can sit below.
+
+**The energy draw inverts `Φ`, not a second model of it.** The CDF is built from
+the same integral-flux column `λ` uses, at 512 log-spaced nodes per cell, and
+each event inverts it in log energy. An earlier version bisected `Φ` 20 times per
+event: exact, and 999 ms for 65 536 events against a 300 ms budget. The table
+costs `bins × 512` flux lookups once (12 ms for 32 cells) and turns the inversion
+into a ten-step binary search; 65 536 events now take **93 ms**.
+
+Measured against the forward model on the forward crate's own scene — opacity
+taken by walking the grid with the DDA rather than by reading `L`, so the two
+paths share the scene and not the operator:
+
+```text
+after the cut and weight fixes
+events     survivors   χ²    df    p
+10⁵        38 651      15.34  14  0.355
+10⁶        385 632     23.08  14  0.059
+```
+
+`tests/event_mc.rs` asserts `p > 0.01` at both sizes; the 10⁶ row is the one the
+issue's criterion is recorded against, and runs under
+`--release --ignored`. The test compares the *distribution* across cells with the
+total matched, because the absolute rate is the flux normalisation's and the
+sampler uses it only as a weight.
+
+What the tracks are: one flat `f32` buffer, `TRACK_STRIDE = 9` — detector,
+origin `x y z`, direction `x y z`, energy in GeV, opacity in g cm⁻². The stride
+crosses the WASM boundary with the buffer so the renderer reads it instead of
+assuming it, and `EVENT_MC` transfers the tracks and the per-cell histogram as
+one move each. In the browser the panel is a static projection onto the voxel
+grid: each track is clipped to the scene and drawn at a brightness set by its
+energy. It is **not** an animated WebGL rain, and nothing here measures 60 fps —
+see the issue for what remains.
+
+What it does not model: L2's angular blur and soft-particle background (the
+events are L1), and multiple scattering along the track. Both are forward-model
+features the MC would have to reproduce before it could validate L2 rather than
+L1.
 
 ## Why these, and how they relate
 

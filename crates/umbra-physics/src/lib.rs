@@ -17,12 +17,14 @@
 
 pub mod constants;
 pub mod detector;
+pub mod event;
 pub mod flux;
 pub mod range;
 pub mod simulate;
 
 pub use constants::{STANDARD_ROCK_A, STANDARD_ROCK_B, STANDARD_ROCK_RHO, STANDARD_ROCK_X0};
 pub use detector::{AngularBinning, Detector, Pose};
+pub use event::{event_mc, EventConfig, RayBin, Track, Tracks, TRACK_STRIDE};
 pub use flux::{
     cos_theta_star, gaisser_guan_diff, generate_default, integral_flux, FluxTable, TableError,
     TABLE_VERSION,

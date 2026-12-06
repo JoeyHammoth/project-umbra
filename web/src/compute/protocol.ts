@@ -181,7 +181,21 @@ export interface Results {
   };
   DESIGN: { utility: ArrayBufferView; greedyOrder: number[] };
   PSF: { psf: ArrayBufferView; coverage: ArrayBufferView };
-  EVENT_MC: { tracks: ArrayBufferView };
+  /**
+   * One packed buffer of survivors, `stride` floats per track:
+   * detector, origin `x y z`, direction `x y z`, energy in GeV, opacity in
+   * g cm⁻². The stride crosses the wire rather than living here, so a renderer
+   * that reads the wrong one fails loudly instead of drawing nine-fluorine noise.
+   */
+  EVENT_MC: {
+    tracks: ArrayBufferView;
+    counts: Uint32Array;
+    stride: number;
+    /** Muons drawn, before survival. */
+    generated: number;
+    /** Muons that reached their cell. */
+    survivors: number;
+  };
 }
 
 export type PayloadOf<K extends TaskKind> = Payloads[K];

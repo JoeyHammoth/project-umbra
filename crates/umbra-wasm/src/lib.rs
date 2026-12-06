@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use umbra_core::{stream_id, Philox};
 use umbra_forward::{build_system_2d, expected as expected_counts, SceneSpec, System};
 use umbra_infer::{Bounds, VoidParams};
-use umbra_physics::{generate_default, Fidelity, FluxTable};
+use umbra_physics::{event_mc, generate_default, EventConfig, Fidelity, FluxTable, RayBin, Tracks};
 use umbra_recon::{
     tv_curvature, A1Config, A2Config, Control, PoissonMap, Problem, ResultCard, Solver, SolverKind,
     Start, TransmissionEm,
@@ -500,6 +500,53 @@ impl Core {
                 format!("no system for key `{system_key}`: run BUILD_SYSTEM first"),
             )),
         }
+    }
+
+    /// `EVENT_MC`: samples muons through the built system's own ray cells.
+    ///
+    /// Each cell's opacity is `(L ρ)_i` — the same number `EXPECTED` evaluated —
+    /// so the event model samples the scene the counts came from rather than a
+    /// second rasterisation of it. `tracks` is how many muons to draw, not how
+    /// many survive; the survivors are the answer, and their per-cell histogram
+    /// is what the χ² test compares with λ.
+    pub fn event_mc(
+        &mut self,
+        system_key: &str,
+        seed: u64,
+        tracks: u32,
+    ) -> Result<Tracks, CoreError> {
+        let stored = self.systems.get(system_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_system",
+                format!("no system for key `{system_key}`: run BUILD_SYSTEM first"),
+            )
+        })?;
+        let scene_key = stored.scene.scene_key();
+        let density = stored.scene.density();
+        let opacities = stored.system.opacity(&density);
+        let bins: Vec<RayBin> = stored
+            .system
+            .rays
+            .iter()
+            .map(|ray| RayBin {
+                det: ray.det,
+                origin: stored
+                    .system
+                    .detector_pose(ray.det)
+                    .map(|pose| pose.position)
+                    .unwrap_or([0.0; 3]),
+                direction: [ray.zen.sin(), ray.zen.cos(), 0.0],
+                k_scale: ray.k_scale,
+            })
+            .collect();
+        let config = EventConfig {
+            events: tracks as usize,
+            seed,
+            scene_key,
+            ..EventConfig::default()
+        };
+        let flux = self.flux.get_or_insert_with(generate_default);
+        Ok(event_mc(&bins, flux, &config, |index, _| opacities[index]))
     }
 
     /// `SIMULATE`: Poisson counts at an arbitrary exposure.
@@ -1607,6 +1654,84 @@ impl ComputeCore {
             .lee_calib(counts_key, &scales_voxels, toys, u0)
             .map(LeeResult::from)
             .map_err(fault)
+    }
+
+    /// `EVENT_MC`: muon tracks as one packed `Float32Array` the worker
+    /// transfers, plus the per-cell survivor histogram.
+    ///
+    /// The buffer's stride is returned rather than assumed by the client, so a
+    /// change to the layout is a value the renderer reads instead of a silent
+    /// misread of every ninth float.
+    #[wasm_bindgen(js_name = eventMc)]
+    pub fn event_mc(
+        &mut self,
+        system_key: &str,
+        seed: u64,
+        tracks: u32,
+    ) -> Result<EventResult, JsValue> {
+        self.core
+            .event_mc(system_key, seed, tracks)
+            .map(EventResult::from)
+            .map_err(fault)
+    }
+}
+
+/// `EVENT_MC` returned across the boundary.
+#[wasm_bindgen]
+pub struct EventResult {
+    tracks: Vec<f32>,
+    counts: Vec<u32>,
+    generated: u32,
+    survivors: u32,
+    stride: u32,
+}
+
+#[wasm_bindgen]
+impl EventResult {
+    /// The packed tracks: `stride` floats each.
+    #[wasm_bindgen(getter)]
+    pub fn tracks(&self) -> Vec<f32> {
+        self.tracks.clone()
+    }
+
+    /// Survivors per ray cell, in the operator's row order.
+    #[wasm_bindgen(getter)]
+    pub fn counts(&self) -> Vec<u32> {
+        self.counts.clone()
+    }
+
+    /// Muons drawn, before survival.
+    #[wasm_bindgen(getter)]
+    pub fn generated(&self) -> u32 {
+        self.generated
+    }
+
+    /// Muons that reached their cell.
+    #[wasm_bindgen(getter)]
+    pub fn survivors(&self) -> u32 {
+        self.survivors
+    }
+
+    /// Values per track in `tracks`.
+    #[wasm_bindgen(getter)]
+    pub fn stride(&self) -> u32 {
+        self.stride
+    }
+}
+
+impl From<Tracks> for EventResult {
+    fn from(tracks: Tracks) -> Self {
+        let generated = tracks.generated();
+        let survivors = tracks.len() as u32;
+        let stride = umbra_physics::TRACK_STRIDE as u32;
+        let (data, counts) = tracks.to_arrays();
+        Self {
+            tracks: data,
+            counts,
+            generated,
+            survivors,
+            stride,
+        }
     }
 }
 
