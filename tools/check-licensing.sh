@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Licence and provenance gate.
 #
-# Four assertions, each aimed at something a reviewer can forget rather than
+# Five assertions, each aimed at something a reviewer can forget rather than
 # something a compiler catches:
 #
 #   1. LICENSE exists, and every manifest declares a licence — the root
@@ -14,9 +14,12 @@
 #   4. Every file under web/public/ is covered by a row of the spec's §8.4 asset
 #      inventory, and that row's licence is one this repo may ship. The spec's
 #      own risk R14 names "an asset with no entry in §8.4" as the failure.
+#   5. Every file under docs/assets/ is registered in tools/doc-asset-origins.txt
+#      with where it came from, so a screenshot cannot enter the tree as
+#      decoration when it is really an image authored elsewhere.
 #
-# Scope is deliberate: Rust manifests, npm manifests, test fixtures, and shipped
-# web assets. It does not audit crates.io or npm dependencies — those carry
+# Scope is deliberate: Rust manifests, npm manifests, test fixtures, shipped web
+# assets and documentation images. It does not audit crates.io or npm dependencies — those carry
 # their own licence fields and their versions are pinned in Cargo.lock and
 # web/package-lock.json.
 #
@@ -152,6 +155,43 @@ else
     fi
 fi
 
+# --- 4. Docs asset provenance -----------------------------------------------
+
+doc_registry=tools/doc-asset-origins.txt
+[ -f "$doc_registry" ] || fail "$doc_registry is missing"
+
+declare -A doc_origin_of=()
+if [ -f "$doc_registry" ]; then
+    while read -r path origin _note; do
+        case "$path" in '' | '#'*) continue ;; esac
+        case "$origin" in
+            captured | generated | third-party) ;;
+            *)
+                fail "$doc_registry: '$path' has origin '$origin' (want captured, generated or third-party)"
+                continue
+                ;;
+        esac
+        [ -f "$path" ] || {
+            fail "$doc_registry lists '$path', which does not exist"
+            continue
+        }
+        doc_origin_of["$path"]="$origin"
+        if [ "$origin" = third-party ]; then
+            grep -qF -- "$path" THIRD-PARTY-NOTICES.md 2>/dev/null ||
+                fail "'$path' is third-party but is not named in THIRD-PARTY-NOTICES.md"
+        fi
+    done <"$doc_registry"
+fi
+
+if [ -d docs/assets ]; then
+    while IFS= read -r asset; do
+        [ -n "${doc_origin_of[$asset]:-}" ] ||
+            fail "'$asset' is an unregistered docs asset: add it to $doc_registry as
+      'captured' (a screenshot of this app), 'generated' (produced in-repo) or
+      'third-party' (plus its notice in THIRD-PARTY-NOTICES.md)"
+    done < <(find docs/assets -type f -print | sort)
+fi
+
 # --- Verdict ----------------------------------------------------------------
 
 if [ "$failures" -gt 0 ]; then
@@ -160,5 +200,5 @@ if [ "$failures" -gt 0 ]; then
     exit 1
 fi
 
-printf 'licensing: LICENSE, %d crate manifests, npm manifests, %d registered fixture(s) and %d inventoried asset row(s) accounted for\n' \
-    "$(printf '%s\n' crates/*/Cargo.toml | wc -l)" "${#origin_of[@]}" "${#asset_paths[@]}"
+printf 'licensing: LICENSE, %d crate manifests, npm manifests, %d registered fixture(s), %d inventoried asset row(s) and %d docs asset(s) accounted for\n' \
+    "$(printf '%s\n' crates/*/Cargo.toml | wc -l)" "${#origin_of[@]}" "${#asset_paths[@]}" "${#doc_origin_of[@]}"

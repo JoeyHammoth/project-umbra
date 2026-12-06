@@ -113,7 +113,7 @@ before adding it.
 
 **Registering vendored material**
 
-Two registers, chosen by what the file is:
+Three registers, chosen by what the file is:
 
 - **A test fixture** — any non-Rust file under `crates/*/tests/`: add one line to
   [tools/fixture-origins.txt](tools/fixture-origins.txt), marked `third-party`
@@ -124,6 +124,11 @@ Two registers, chosen by what the file is:
 - **A shipped web asset** — anything under `web/public/`: add a row to the asset
   inventory in spec §8.4, with a licence cell the repo may ship (`generated …`,
   `trained in-repo`, `SIL OFL`, `CC0`, `repo licence`).
+- **A docs asset** — a screenshot or diagram under `docs/assets/`: add one line
+  to [tools/doc-asset-origins.txt](tools/doc-asset-origins.txt) as `captured`
+  (a screenshot of this app, with how to reproduce the view) or `generated`; an
+  image authored elsewhere is `third-party` and must also be named in
+  [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Copy third-party files **byte-for-byte**, and record the upstream URL and the
 revision you took. Never retype or hand-trim published data: the Random123
