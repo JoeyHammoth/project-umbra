@@ -434,6 +434,91 @@ async function main() {
       );
     }
 
+    // The empirical σ map is a second question about the same fit. The button
+    // must produce it, and the page must report a disagreement with the Laplace
+    // map rather than printing the same numbers twice: the two maps are computed
+    // by different machinery, so a landing page that shows one twice is a
+    // result that never crossed the boundary.
+    // A real mouse event rather than `element.click()`: React listens on the
+    // root container, and a dispatched DOM click is not the same input path a
+    // reader takes. The rectangle is read first so the press lands on the
+    // button whatever the page's scroll position is.
+    const buttonAt = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const button = document.querySelector('[data-testid="bootstrap-measure"]');
+        if (!button) return null;
+        button.scrollIntoView({ block: 'center' });
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      })()`,
+      returnByValue: true,
+    });
+    const box = buttonAt.result?.result?.value;
+    if (!box) {
+      throw new Error(
+        'the page has no bootstrap button\n' + diagnostics(client, logLines),
+      );
+    }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await client.send('Input.dispatchMouseEvent', {
+        type,
+        x: box.x,
+        y: box.y,
+        button: 'left',
+        clickCount: 1,
+      });
+    }
+
+    const bootstrapped = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const node = document.querySelector('[data-testid="bootstrap"]');
+          if (node && node.dataset.replicates === '16') {
+            return {
+              found: true,
+              replicates: Number(node.dataset.replicates),
+              ratio: Number(node.dataset.worstRatio),
+              text: node.textContent ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const node = document.querySelector('[data-testid="bootstrap"]');
+        return {
+          found: false,
+          reason: 'never measured',
+          replicates: node?.dataset.replicates ?? null,
+          button: Boolean(document.querySelector('[data-testid="bootstrap-measure"]')),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const bootstrapDrawn = bootstrapped.result?.result?.value;
+    if (!bootstrapDrawn?.found) {
+      throw new Error(
+        `the bootstrap never arrived (${bootstrapDrawn?.reason ?? 'no result'}; ` +
+          `replicates=${String(bootstrapDrawn?.replicates)}, ` +
+          `button still present=${String(bootstrapDrawn?.button)}, status: ${String(
+            bootstrapDrawn?.status,
+          ).slice(0, 300)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (bootstrapDrawn.replicates !== 16) {
+      throw new Error(`the page reports ${bootstrapDrawn.replicates} replicates, not 16`);
+    }
+    if (!(bootstrapDrawn.ratio > 1 && Number.isFinite(bootstrapDrawn.ratio))) {
+      throw new Error(
+        `the bootstrap disagrees with Laplace by ${String(bootstrapDrawn.ratio)}×: ` +
+          'a ratio at or below one means the same map was reported twice',
+      );
+    }
+    if (!bootstrapDrawn.text.includes('empirical')) {
+      throw new Error(`the bootstrap card does not say what it measured: ${bootstrapDrawn.text.slice(0, 160)}`);
+    }
+
     // The scan's field is a second canvas, and it is only a picture if `Z`
     // reached a pixel. Comparing it with the density canvas proves the two hold
     // different data: a fallback that painted rho twice would pass a brightness

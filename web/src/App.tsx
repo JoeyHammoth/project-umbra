@@ -39,6 +39,17 @@ const LEE_U0 = 2.5;
  */
 const TOY_CHOICES = [50, 200, 500, 1000];
 
+/**
+ * Replicates the button refits for the empirical σ map.
+ *
+ * Each one is a full solver run, so the cost is linear in this number and the
+ * page has no clock to report it with (the browser build of the bootstrap runs
+ * untimed). Sixteen is enough to see that the empirical map disagrees with the
+ * Laplace one; it is not enough to quote a coverage rate, which is why the
+ * caption points at the campaign rather than reading the page as one.
+ */
+const BOOTSTRAP_REPLICATES = 16;
+
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
   const low = flat[axis * 2] ?? Number.NaN;
@@ -83,6 +94,15 @@ type BuildState =
       sigmaUnconstrained: number;
       /** Whether the σ solve met its tolerance. */
       sigmaConverged: boolean;
+      /** The empirical σ map, present only when the reader asked for refits. */
+      bootstrap: {
+        sigma: Float32Array | null;
+        lower: Float32Array | null;
+        upper: Float32Array | null;
+        replicates: number;
+        bias: number;
+        worstRatio: number;
+      };
       /** A7's ellipse posterior: `[min, max]` per axis, flattened. */
       mcmc: {
         centre: Float32Array;
@@ -187,6 +207,9 @@ export function App() {
   const [requested, setRequested] = useState(DEFAULT_EXPOSURE);
   const [exposure, setExposure] = useState(DEFAULT_EXPOSURE);
   const [leeToys, setLeeToys] = useState(LEE_TOYS);
+  // Zero keeps the page's default cost; the button re-runs one task because
+  // everything upstream of `UNCERTAINTY` shares its content key.
+  const [bootstrapReplicates, setBootstrapReplicates] = useState(0);
   // The scene document the whole page runs on. The Observatory edits the
   // detector pose; every stage downstream is content addressed, so a moved
   // detector rebuilds the operator and leaves the flux table alone.
@@ -200,6 +223,9 @@ export function App() {
   // so two chains building the same keys at once would answer the second from
   // the cache and leave its worker without the state its next task needs.
   const chain = useRef<Promise<void>>(Promise.resolve());
+  // The field the bootstrap describes. A cached `RECON` is answered without
+  // leaving its fit in the worker, so the request carries what the page drew.
+  const lastFit = useRef<{ density: Float32Array; steps: number } | null>(null);
 
   /**
    * One bus for the page's lifetime: a slider move must not spawn a new pool.
@@ -295,7 +321,20 @@ export function App() {
 
         // The error bars are a task of their own: one CG solve per voxel, and
         // the fit they describe is already in the worker under this key.
-        const sigmaPayload = { countsKey, solver: 'a2-poisson-map' as const };
+        const carried = bootstrapReplicates > 0 ? lastFit.current : null;
+        const sigmaPayload = carried
+          ? {
+              countsKey,
+              solver: 'a2-poisson-map' as const,
+              replicates: bootstrapReplicates,
+              density: carried.density,
+              iterations: carried.steps,
+            }
+          : {
+              countsKey,
+              solver: 'a2-poisson-map' as const,
+              replicates: bootstrapReplicates,
+            };
         const sigma = await bus.submit({
           id: crypto.randomUUID(),
           kind: 'UNCERTAINTY',
@@ -395,6 +434,14 @@ export function App() {
             sigma: sigma.sigma as Float32Array,
             sigmaUnconstrained: sigma.unconstrained,
             sigmaConverged: sigma.converged,
+            bootstrap: {
+              sigma: (sigma.bootstrapSigma as Float32Array | undefined) ?? null,
+              lower: (sigma.bootstrapLower as Float32Array | undefined) ?? null,
+              upper: (sigma.bootstrapUpper as Float32Array | undefined) ?? null,
+              replicates: sigma.bootstrapReplicates ?? 0,
+              bias: sigma.bootstrapBias ?? Number.NaN,
+              worstRatio: sigma.bootstrapWorstRatio ?? Number.NaN,
+            },
             mcmc: {
               centre: mcmc.centre as Float32Array,
               semi: mcmc.semi as Float32Array,
@@ -449,7 +496,7 @@ export function App() {
     };
     // A new toy count re-runs the calibration. Everything upstream shares a
     // content key, so the bus answers from cache and only the toys are computed.
-  }, [exposure, leeToys, scene]);
+  }, [exposure, leeToys, scene, bootstrapReplicates]);
 
   const shown = state.status === 'ok' ? state : null;
   // The rate the page quotes is a measurement, so it carries the interval that
@@ -511,6 +558,30 @@ export function App() {
           leeU0={LEE_U0}
           leeMaxZ={shown?.lee.maxToyZ ?? 0}
         />
+        {shown ? (
+          <p
+            className="detail"
+            data-testid="bootstrap"
+            data-replicates={shown.bootstrap.replicates}
+            data-worst-ratio={shown.bootstrap.worstRatio}
+          >
+            {shown.bootstrap.replicates === 0
+              ? 'The bars beside the density are the Laplace map: the curvature of the likelihood at the fit, which is a local Gaussian statement. '
+              : `Refitting ${shown.bootstrap.replicates} Poisson draws of this fit's own λ̂ gives an empirical σ that differs from the Laplace map by up to ${shown.bootstrap.worstRatio.toFixed(1)}×, with a mean bias of ${shown.bootstrap.bias.toFixed(4)} g cm⁻³. Whether either interval covers the truth is a recorded measurement rather than a property of this page: A11's campaign says the bars are too narrow and the sampler is the fix. `}
+            {shown.bootstrap.replicates === 0 ? (
+              <button
+                type="button"
+                data-testid="bootstrap-measure"
+                onClick={() => {
+                  lastFit.current = { density: shown.density, steps: shown.steps };
+                  setBootstrapReplicates(BOOTSTRAP_REPLICATES);
+                }}
+              >
+                Refit {BOOTSTRAP_REPLICATES} Poisson draws
+              </button>
+            ) : null}
+          </p>
+        ) : null}
         <RainView
           tracks={shown?.rain.tracks ?? null}
           stride={shown?.rain.stride ?? 9}

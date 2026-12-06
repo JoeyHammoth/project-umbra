@@ -66,7 +66,28 @@ export interface Payloads {
    * costs a conjugate-gradient solve per voxel; the prior comes from the solver
    * that produced the fit, so the two cannot disagree.
    */
-  UNCERTAINTY: { countsKey: string; solver: SolverId };
+  /**
+   * The Laplace map, plus the empirical map when `replicates` is positive.
+   *
+   * Each replicate re-draws the counts from the fit's own λ̂ and refits with the
+   * solver that produced it, so the cost is that solver's cost per replicate.
+   * Zero keeps the task at its old cost: one conjugate-gradient solve per voxel.
+   */
+  UNCERTAINTY: {
+    countsKey: string;
+    solver: SolverId;
+    replicates?: number;
+    /**
+     * The density the page drew, carried so the task needs no worker state.
+     *
+     * A cached `RECON` answers from the cache without leaving its fit in the
+     * worker that handles the next request, so a second question about the same
+     * counts has to say which field it is about.
+     */
+    density?: ArrayBufferView;
+    /** Steps that produced `density`; the refit runs for the same budget. */
+    iterations?: number;
+  };
   SCAN: { countsKey: string; scalesVoxels: number[]; profileNuisances: boolean };
   /**
    * The scan's own configuration plus a toy budget: the calibration has to run
@@ -104,6 +125,24 @@ export interface Results {
     unconstrained: number;
     /** Whether the diagonal solve met its tolerance. */
     converged: boolean;
+    /**
+     * Per-voxel σ from refitting Poisson draws of the fit's own λ̂. Absent when
+     * no replicates were asked for; present and the same length as `sigma`
+     * otherwise, so a renderer that reads it never has to guess the grid.
+     */
+    bootstrapSigma?: ArrayBufferView;
+    /** 16th percentile of those refits, per voxel. */
+    bootstrapLower?: ArrayBufferView;
+    /** 84th percentile of those refits, per voxel. */
+    bootstrapUpper?: ArrayBufferView;
+    /** Replicates that produced a refit; 0 when only the Laplace map ran. */
+    bootstrapReplicates?: number;
+    /** Cost of one replicate, or `-1` in the browser build, which is untimed. */
+    bootstrapMsPerReplicate?: number;
+    /** Mean absolute bias of the refits about the estimate, in g cm⁻³. */
+    bootstrapBias?: number;
+    /** Largest relative disagreement with the Laplace map. */
+    bootstrapWorstRatio?: number;
   };
   SCAN: {
     z: ArrayBufferView;

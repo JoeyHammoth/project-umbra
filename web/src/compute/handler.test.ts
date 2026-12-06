@@ -126,11 +126,43 @@ class FakeCore implements ComputeCore {
   }
 
   sigmaMap = new Float32Array([0.11, Number.NaN]);
+  bootstrapSigmaMap = new Float32Array([0.33, 0.44]);
+  bootstrapLowerMap = new Float32Array([0.91, 0.92]);
+  bootstrapUpperMap = new Float32Array([1.21, 1.32]);
 
-  uncertainty(countsKey: string, solver: string) {
+  uncertaintyAt(
+    countsKey: string,
+    solver: string,
+    replicates: number,
+    density: Float32Array,
+    iterations: number,
+  ) {
     this.throwIfFailing();
-    this.calls.push(`uncertainty ${countsKey} ${solver}`);
-    return { sigma: this.sigmaMap, unconstrained: 1, converged: true };
+    this.calls.push(
+      `uncertaintyAt ${countsKey} ${solver} ${replicates} ${density.length} ${iterations}`,
+    );
+    return this.bars(replicates);
+  }
+
+  uncertainty(countsKey: string, solver: string, replicates = 0) {
+    this.throwIfFailing();
+    this.calls.push(`uncertainty ${countsKey} ${solver} ${replicates}`);
+    return this.bars(replicates);
+  }
+
+  private bars(replicates: number) {
+    return {
+      sigma: this.sigmaMap,
+      unconstrained: 1,
+      converged: true,
+      bootstrapSigma: replicates > 0 ? this.bootstrapSigmaMap : undefined,
+      bootstrapLower: replicates > 0 ? this.bootstrapLowerMap : undefined,
+      bootstrapUpper: replicates > 0 ? this.bootstrapUpperMap : undefined,
+      bootstrapReplicates: replicates,
+      bootstrapMsPerReplicate: replicates > 0 ? 12.5 : -1,
+      bootstrapBias: 0.02,
+      bootstrapWorstRatio: 3.1,
+    };
   }
 
   scan(countsKey: string, scalesVoxels: number[], profileNuisances: boolean) {
@@ -352,7 +384,64 @@ test('uncertainty transfers the sigma map and says which voxels it cannot constr
   assert.equal(result.unconstrained, 1);
   assert.equal(result.converged, true);
   assert.ok(Number.isNaN(result.sigma[1]), 'an unconstrained voxel stays NaN');
-  assert.deepEqual(core.calls, ['uncertainty counts-key a2-poisson-map']);
+  assert.deepEqual(core.calls, ['uncertainty counts-key a2-poisson-map 0']);
+});
+
+test('a bootstrap transfers three more maps and never as JSON', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('UNCERTAINTY', {
+      countsKey: 'counts-key',
+      solver: 'a2-poisson-map',
+      replicates: 16,
+    }),
+  );
+
+  const { result, transfer } = asResult<{
+    sigma: Float32Array;
+    bootstrapSigma?: Float32Array;
+    bootstrapLower?: Float32Array;
+    bootstrapUpper?: Float32Array;
+    bootstrapReplicates?: number;
+    bootstrapBias?: number;
+    bootstrapWorstRatio?: number;
+  }>(event);
+  assert.equal(result.bootstrapSigma, core.bootstrapSigmaMap, 'handed over, not copied');
+  assert.equal(result.bootstrapLower, core.bootstrapLowerMap);
+  assert.equal(result.bootstrapUpper, core.bootstrapUpperMap);
+  assert.equal(result.bootstrapReplicates, 16);
+  assert.equal(result.bootstrapBias, 0.02);
+  assert.equal(result.bootstrapWorstRatio, 3.1);
+  assert.deepEqual(
+    transfer?.map((buffer) => buffer.byteLength),
+    [
+      core.sigmaMap.byteLength,
+      core.bootstrapSigmaMap.byteLength,
+      core.bootstrapLowerMap.byteLength,
+      core.bootstrapUpperMap.byteLength,
+    ],
+    'every map is in the transfer list',
+  );
+  assert.deepEqual(core.calls, ['uncertainty counts-key a2-poisson-map 16']);
+});
+
+test('a field carried with the request takes the self-contained path', () => {
+  const core = new FakeCore();
+  const density = new Float32Array([2.65, 2.65, 2.65]);
+  const event = handleTask(
+    core,
+    request('UNCERTAINTY', {
+      countsKey: 'counts-key',
+      solver: 'a2-poisson-map',
+      replicates: 4,
+      density,
+      iterations: 20,
+    }),
+  );
+
+  asResult(event);
+  assert.deepEqual(core.calls, ['uncertaintyAt counts-key a2-poisson-map 4 3 20']);
 });
 
 test('a solver with no objective reports null rather than a missing field', () => {
