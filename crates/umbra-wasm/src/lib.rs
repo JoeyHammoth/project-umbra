@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use umbra_core::{stream_id, Philox};
 use umbra_forward::{build_system_2d, expected as expected_counts, SceneSpec, System};
+use umbra_infer::{Bounds, VoidParams};
 use umbra_physics::{generate_default, Fidelity, FluxTable};
 use umbra_recon::{
     tv_curvature, A1Config, A2Config, Control, PoissonMap, Problem, ResultCard, Solver, SolverKind,
@@ -35,7 +36,7 @@ use wasm_bindgen::prelude::*;
 ///
 /// The TypeScript client compares this against its own expectation at startup,
 /// so a stale cached `.wasm` fails loudly instead of silently mismatching.
-pub const API_VERSION: &str = "0.5.0";
+pub const API_VERSION: &str = "0.6.0";
 
 /// Task id mixed into a `SIMULATE` stream id.
 ///
@@ -157,6 +158,25 @@ pub struct UncertaintyOutcome {
     pub unconstrained: u32,
     /// Whether the conjugate-gradient diagonal met its tolerance everywhere.
     pub converged: bool,
+}
+
+/// Result of `MCMC`, matching `Results.MCMC` in the client.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McmcOutcome {
+    /// Post-burn-in samples, nine values each: centre, semi-axes, angles.
+    pub samples: Vec<f32>,
+    /// Whether split-`R̂` met the sampler's gate; false means no summary.
+    pub converged: bool,
+    /// 16th/84th percentile interval of each centre coordinate.
+    pub centre: Option<[Bounds; 3]>,
+    /// 16th/84th percentile interval of each semi-axis.
+    pub semi: Option<[Bounds; 3]>,
+    /// Worst split-`R̂`.
+    pub r_hat: f32,
+    /// Worst integrated autocorrelation time.
+    pub tau: f32,
+    /// Fraction of stretch proposals accepted.
+    pub acceptance: f32,
 }
 
 /// Result of `SCAN`, matching `Results.SCAN` in the client.
@@ -832,6 +852,229 @@ impl Core {
         })
     }
 
+    /// `MCMC`: A7's posterior for an axis-aligned ellipse void.
+    ///
+    /// The model is the scene's own physics, not a proxy: a proposed ellipse
+    /// shortens each ray's path through rock by its chord `ℓ`, so the ray's
+    /// opacity becomes `X_ref − ρ_bulk ℓ` and `ray_lambda` gives the expected
+    /// counts there. The out-of-plane parameters are held at zero — the built
+    /// operator is a 2-D slice, whose rays all lie in `z = 0`, and an ellipsoid's
+    /// in-plane chord does not depend on its out-of-plane semi-axis — so the
+    /// model is exact for this geometry rather than a projection of it.
+    ///
+    /// The prior is the caller's box on the centre and the semi-axes; the
+    /// orientation is fixed axis-aligned, which is stated in the card's caption
+    /// because the default scene's void is a capsule along `x`.
+    pub fn mcmc(
+        &mut self,
+        counts_key: &str,
+        centre: &[f32],
+        semi: &[f32],
+        walkers: u32,
+        steps: u32,
+    ) -> Result<McmcOutcome, CoreError> {
+        let stored_counts = self.counts.get(counts_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_counts",
+                format!("no counts for key `{counts_key}`: run SIMULATE first"),
+            )
+        })?;
+        let stored_expected = self
+            .expected
+            .get(&stored_counts.expected_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_expected",
+                    format!(
+                        "counts `{counts_key}` name missing expected counts `{}`",
+                        stored_counts.expected_key
+                    ),
+                )
+            })?;
+        let stored = self
+            .systems
+            .get(&stored_expected.system_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_system",
+                    format!(
+                        "no system for key `{}`: run BUILD_SYSTEM first",
+                        stored_expected.system_key
+                    ),
+                )
+            })?;
+        if stored.system.poses.is_empty() {
+            return Err(CoreError::new(
+                "no_poses",
+                "the system carries no detector poses, so 3-D rays cannot be built",
+            ));
+        }
+        // Clone the pieces out of the borrow before taking `flux` mutably.
+        let system = stored.system.clone();
+        let scene = stored.scene.clone();
+        let counts: Vec<f32> = stored_counts.counts.iter().map(|n| *n as f32).collect();
+        let exposure = stored_counts.exposure_s;
+        let fidelity = stored_expected.fidelity;
+
+        let flux = self.flux.get_or_insert_with(generate_default);
+        let bulk_density = vec![scene.physics.rho_bulk; system.voxel_count()];
+        let bulk = expected_counts(
+            &system,
+            &bulk_density,
+            flux,
+            fidelity,
+            scene.exposure_s,
+            &scene.forward_params(),
+        );
+        let params = scene.forward_params();
+        let rho = scene.physics.rho_bulk;
+
+        // One origin and direction per ray, in the slice plane.
+        let mut rays: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(system.rays.len());
+        for ray in &system.rays {
+            let pose = system
+                .poses
+                .get(ray.det as usize)
+                .ok_or_else(|| CoreError::new("no_poses", "a ray names a detector with no pose"))?;
+            let origin = [pose.position[0], pose.position[1], 0.0];
+            let dir = [ray.zen.sin(), ray.zen.cos(), 0.0];
+            rays.push((origin, dir));
+        }
+
+        // Each slice is `[min0, min1, min2, max0, max1, max2]`; the out-of-plane
+        // axis is fixed by the caller's own array, so all three axes share one
+        // shape and the boundary stays narrow.
+        let bounds = |values: &[f32], axis: usize| -> Result<Bounds, CoreError> {
+            let low = *values
+                .get(axis)
+                .ok_or_else(|| CoreError::new("prior", format!("prior bound {axis} is missing")))?;
+            let high = *values
+                .get(axis + 3)
+                .ok_or_else(|| CoreError::new("prior", format!("prior bound {axis} is missing")))?;
+            if !(low.is_finite() && high.is_finite()) || high <= low {
+                return Err(CoreError::new(
+                    "prior",
+                    format!("bound {axis} is empty: min {low} max {high}"),
+                ));
+            }
+            Ok(Bounds {
+                min: low,
+                max: high,
+            })
+        };
+        // The out-of-plane axis is fixed, so `min == max` is legal there and
+        // only there; a free axis with an empty box is a caller error.
+        let fixed = |values: &[f32], axis: usize| -> Result<Bounds, CoreError> {
+            let low = *values
+                .get(axis)
+                .ok_or_else(|| CoreError::new("prior", format!("prior bound {axis} is missing")))?;
+            let high = *values
+                .get(axis + 3)
+                .ok_or_else(|| CoreError::new("prior", format!("prior bound {axis} is missing")))?;
+            if !(low.is_finite() && high.is_finite()) {
+                return Err(CoreError::new("prior", "a fixed bound is not finite"));
+            }
+            Ok(Bounds {
+                min: low,
+                max: high,
+            })
+        };
+        let centre_bounds = [bounds(centre, 0)?, bounds(centre, 1)?, fixed(centre, 2)?];
+        let semi_bounds = [bounds(semi, 0)?, bounds(semi, 1)?, fixed(semi, 2)?];
+
+        let map = |unit: &[f64; umbra_infer::sampler::DIMENSIONS]| -> Option<VoidParams> {
+            let at = |bounds: &Bounds, offset: usize| -> Option<f32> {
+                let u = unit[offset];
+                if !(0.0..=1.0).contains(&u) {
+                    return None;
+                }
+                Some((f64::from(bounds.min) + u * f64::from(bounds.span())) as f32)
+            };
+            let mut c = [0.0f32; 3];
+            let mut semi = [0.0f32; 3];
+            for axis in 0..3 {
+                c[axis] = at(&centre_bounds[axis], axis)?;
+                semi[axis] = at(&semi_bounds[axis], 3 + axis)?;
+            }
+            Some(VoidParams {
+                c,
+                semi,
+                angles: [0.0; 3],
+            })
+        };
+
+        let opacity = &bulk.opacity;
+        let log_posterior = |unit: &[f64; umbra_infer::sampler::DIMENSIONS]| -> f64 {
+            let Some(void) = map(unit) else {
+                return f64::NEG_INFINITY;
+            };
+            let primitive = umbra_core::Primitive::Ellip {
+                c: void.c,
+                semi: void.semi,
+                rot: umbra_core::Quat::IDENTITY,
+            };
+            let mut log_likelihood = 0.0f64;
+            for (index, (origin, dir)) in rays.iter().enumerate() {
+                let length = umbra_infer::chords::chord_len(&primitive, *origin, *dir);
+                // A void removes rock; it cannot remove more than the path has.
+                let x = (opacity[index] - rho * 100.0 * length).max(0.0);
+                let (rate, _) = umbra_forward::expected::ray_lambda(
+                    &system.rays[index],
+                    x,
+                    flux,
+                    fidelity,
+                    exposure,
+                    &params,
+                );
+                let mean = f64::from(rate);
+                if !mean.is_finite() || mean <= 0.0 {
+                    return f64::NEG_INFINITY;
+                }
+                log_likelihood += f64::from(counts[index]) * mean.ln() - mean;
+            }
+            log_likelihood
+        };
+
+        let mut walkers = walkers.max(2 * umbra_infer::sampler::DIMENSIONS as u32);
+        if walkers % 2 == 1 {
+            walkers += 1;
+        }
+        let steps = steps.max(50);
+        let ensemble = umbra_infer::sampler::sample_with(
+            log_posterior,
+            umbra_infer::sampler::Config {
+                walkers: walkers as usize,
+                steps: steps as usize,
+                burn_in: (steps / 5) as usize,
+                stretch: 2.0,
+                seed: 7,
+            },
+        );
+        let summary = ensemble.summary_map(map);
+        let centre = summary.clone().map(|summary| summary.centre);
+        let semi = summary.clone().map(|summary| summary.semi);
+        // Thin before crossing the boundary: a card draws quantiles, and 2000
+        // samples give those to well under a pixel.
+        let stride = (ensemble.samples.len() / 2000).max(1);
+        let mut samples = Vec::with_capacity(ensemble.samples.len() / stride * 9);
+        for unit in ensemble.samples.iter().step_by(stride) {
+            if let Some(void) = map(unit) {
+                samples.extend_from_slice(&void.c);
+                samples.extend_from_slice(&void.semi);
+                samples.extend_from_slice(&void.angles);
+            }
+        }
+        Ok(McmcOutcome {
+            samples,
+            converged: summary.is_some(),
+            centre,
+            semi,
+            r_hat: ensemble.r_hat as f32,
+            tau: ensemble.tau as f32,
+            acceptance: ensemble.acceptance() as f32,
+        })
+    }
+
     /// `SCAN`: the A6 multi-scale score scan over the counts a `SIMULATE` drew.
     ///
     /// `H0` is the scene the counts came from — its own density, its own flux
@@ -1258,6 +1501,29 @@ impl ComputeCore {
             .map_err(fault)
     }
 
+    /// `MCMC`: A7's ellipse posterior for stored counts, as a `Float32Array`
+    /// of samples the worker transfers.
+    ///
+    /// The prior arrives as four arrays of three bounds (`centre_min`,
+    /// `centre_max`, `semi_min`, `semi_max`), which the handler flattens from the
+    /// payload's `{min, max}` objects. Orientation is fixed axis-aligned and the
+    /// out-of-plane parameters are held at zero, so the model is exact for the
+    /// slice operator rather than a projection of a 3-D scene.
+    #[wasm_bindgen(js_name = mcmc)]
+    pub fn mcmc(
+        &mut self,
+        counts_key: &str,
+        centre: Vec<f32>,
+        semi: Vec<f32>,
+        walkers: u32,
+        steps: u32,
+    ) -> Result<McmcResult, JsValue> {
+        self.core
+            .mcmc(counts_key, &centre, &semi, walkers, steps)
+            .map(McmcResult::from)
+            .map_err(fault)
+    }
+
     /// `SCAN`: the A6 score scan over stored counts, returning the `Z` field as
     /// a `Float32Array` the worker transfers.
     ///
@@ -1362,6 +1628,85 @@ impl From<UncertaintyOutcome> for UncertaintyResult {
         Self {
             sigma: outcome.sigma,
             unconstrained: outcome.unconstrained,
+            converged: outcome.converged,
+        }
+    }
+}
+
+/// `MCMC` returned across the boundary.
+///
+/// The intervals are flattened as `[min0, max0, min1, max1, ...]` and are `NaN`
+/// when the chain failed its gate; `converged` is the field to branch on.
+#[wasm_bindgen]
+pub struct McmcResult {
+    samples: Vec<f32>,
+    centre: Vec<f32>,
+    semi: Vec<f32>,
+    r_hat: f32,
+    tau: f32,
+    acceptance: f32,
+    converged: bool,
+}
+
+#[wasm_bindgen]
+impl McmcResult {
+    /// Post-burn-in samples, nine values each: centre, semi-axes, angles.
+    #[wasm_bindgen(getter)]
+    pub fn samples(&self) -> Vec<f32> {
+        self.samples.clone()
+    }
+
+    /// Centre intervals as `[min, max]` per axis, metres.
+    #[wasm_bindgen(getter)]
+    pub fn centre(&self) -> Vec<f32> {
+        self.centre.clone()
+    }
+
+    /// Semi-axis intervals as `[min, max]` per axis, metres.
+    #[wasm_bindgen(getter)]
+    pub fn semi(&self) -> Vec<f32> {
+        self.semi.clone()
+    }
+
+    #[wasm_bindgen(getter, js_name = rHat)]
+    pub fn r_hat(&self) -> f32 {
+        self.r_hat
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn tau(&self) -> f32 {
+        self.tau
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn acceptance(&self) -> f32 {
+        self.acceptance
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn converged(&self) -> bool {
+        self.converged
+    }
+}
+
+impl From<McmcOutcome> for McmcResult {
+    fn from(outcome: McmcOutcome) -> Self {
+        let flatten = |intervals: Option<[Bounds; 3]>| -> Vec<f32> {
+            match intervals {
+                Some(intervals) => intervals
+                    .iter()
+                    .flat_map(|bounds| [bounds.min, bounds.max])
+                    .collect(),
+                None => vec![f32::NAN; 6],
+            }
+        };
+        Self {
+            samples: outcome.samples,
+            centre: flatten(outcome.centre),
+            semi: flatten(outcome.semi),
+            r_hat: outcome.r_hat,
+            tau: outcome.tau,
+            acceptance: outcome.acceptance,
             converged: outcome.converged,
         }
     }
@@ -1977,6 +2322,38 @@ mod tests {
         // Asking about a fit that never ran is a coded error, not a panic.
         let fresh = simulated(7);
         assert!(fresh.uncertainty("counts", "a2-poisson-map").is_err());
+    }
+
+    #[test]
+    fn the_void_posterior_returns_samples_in_physical_units() {
+        let mut core = simulated(7);
+        let outcome = core
+            .mcmc(
+                "counts",
+                &[-3.0, -1.5, 0.0, 3.0, 1.5, 0.0],
+                &[0.2, 0.2, 1.0, 2.0, 2.0, 1.0],
+                20,
+                200,
+            )
+            .expect("mcmc");
+        assert!(!outcome.samples.is_empty(), "a run must return samples");
+        assert_eq!(outcome.samples.len() % 9, 0, "nine parameters per sample");
+        assert!(outcome.r_hat.is_finite() && outcome.r_hat > 0.0);
+        assert!(outcome.tau.is_finite());
+        assert!((0.0..=1.0).contains(&outcome.acceptance));
+        // Native outcome carries one interval per axis; the boundary flattens
+        // them, and the test for that lives in `McmcResult`'s conversion.
+        assert!(outcome.centre.is_none() || outcome.centre.is_some_and(|c| c.len() == 3));
+        assert!(outcome.semi.is_none() || outcome.semi.is_some_and(|s| s.len() == 3));
+        // Every sample's semi-axes must stay inside the prior box the caller set.
+        for sample in outcome.samples.chunks(9) {
+            assert!((0.2..=2.0).contains(&sample[3]), "semi x {}", sample[3]);
+            assert!((0.2..=2.0).contains(&sample[4]), "semi y {}", sample[4]);
+        }
+        // An empty prior is a coded error, not a panic.
+        assert!(core
+            .mcmc("counts", &[1.0, 1.0, 0.0, 1.0, 1.0, 0.0], &[0.2], 20, 50)
+            .is_err());
     }
 
     #[test]

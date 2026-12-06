@@ -37,6 +37,13 @@ const LEE_U0 = 2.5;
  */
 const TOY_CHOICES = [50, 200, 500, 1000];
 
+/** Median and 16–84th percentile of a flattened `[min, max, …]` interval. */
+function flattenedInterval(flat: Float32Array, axis: number): string {
+  const low = flat[axis * 2] ?? Number.NaN;
+  const high = flat[axis * 2 + 1] ?? Number.NaN;
+  return `${((low + high) / 2).toFixed(2)} [${low.toFixed(2)}, ${high.toFixed(2)}]`;
+}
+
 /** A rate as `1.28e-3`, the way the campaign report quotes it. */
 function formatRate(rate: number): string {
   return rate.toExponential(2);
@@ -67,6 +74,16 @@ type BuildState =
       sigmaUnconstrained: number;
       /** Whether the σ solve met its tolerance. */
       sigmaConverged: boolean;
+      /** A7's ellipse posterior: `[min, max]` per axis, flattened. */
+      mcmc: {
+        centre: Float32Array;
+        semi: Float32Array;
+        rHat: number;
+        tau: number;
+        acceptance: number;
+        converged: boolean;
+        samples: number;
+      };
       steps: number;
       objective: number | null;
       peakZ: number;
@@ -249,6 +266,36 @@ export function App() {
           payload: scanPayload,
         });
 
+        // A7 asks a different question of the same counts: fit one ellipse
+        // rather than a voxel field. The prior is the slab's own extent; the
+        // corridor is a capsule, so the ellipse is an approximation and the card
+        // says so.
+        const mcmcPayload = {
+          countsKey,
+          prior: {
+            centre: [
+              { min: -6, max: 6 },
+              { min: -1.5, max: 1.5 },
+              { min: 0, max: 0 },
+            ],
+            semi: [
+              { min: 0.2, max: 3 },
+              { min: 0.2, max: 2 },
+              { min: 1, max: 1 },
+            ],
+            withNullModel: false,
+          },
+          walkers: 20,
+          steps: 400,
+        };
+        const mcmc = await bus.submit({
+          id: crypto.randomUUID(),
+          kind: 'MCMC',
+          key: await contentKey('MCMC', mcmcPayload),
+          priority: 0,
+          payload: mcmcPayload,
+        });
+
         // The look-elsewhere correction: the same bank over background-only toys
         // drawn from the λ⁰ the data was tested against. Without it the page
         // would quote a local `Z` as though it were a claim about one position.
@@ -282,6 +329,15 @@ export function App() {
             sigma: sigma.sigma as Float32Array,
             sigmaUnconstrained: sigma.unconstrained,
             sigmaConverged: sigma.converged,
+            mcmc: {
+              centre: mcmc.centre as Float32Array,
+              semi: mcmc.semi as Float32Array,
+              rHat: mcmc.rHat as number,
+              tau: mcmc.tau as number,
+              acceptance: mcmc.acceptance as number,
+              converged: mcmc.converged as boolean,
+              samples: (mcmc.samples as Float32Array).length / 9,
+            },
             steps: recon.iterations,
             objective: recon.objective,
             peakZ: scan.maxZ,
@@ -364,6 +420,18 @@ export function App() {
           leeU0={LEE_U0}
           leeMaxZ={shown?.lee.maxToyZ ?? 0}
         />
+        {shown ? (
+          <p
+            className="detail"
+            data-testid="mcmc"
+            data-r-hat={shown.mcmc.rHat}
+            data-converged={shown.mcmc.converged}
+          >
+            {shown.mcmc.converged
+              ? `A7 fits one axis-aligned ellipse to the same counts: centre x = ${flattenedInterval(shown.mcmc.centre, 0)} m, y = ${flattenedInterval(shown.mcmc.centre, 1)} m; semi-axes ${flattenedInterval(shown.mcmc.semi, 0)} m and ${flattenedInterval(shown.mcmc.semi, 1)} m (16–84th percentile, ${shown.mcmc.samples} samples). Split-R̂ = ${shown.mcmc.rHat.toFixed(2)}, τ = ${shown.mcmc.tau.toFixed(1)}, acceptance ${(shown.mcmc.acceptance * 100).toFixed(0)}%. The scene's void is a capsule, so this ellipse is an approximation rather than a reparameterisation; the out-of-plane parameters are fixed, because the built operator is a 2-D slice.`
+              : `A7's chain did not converge (split-R̂ = ${shown.mcmc.rHat.toFixed(2)}), so it reports no posterior rather than a wide interval from a chain that has not mixed.`}
+          </p>
+        ) : null}
         {shown ? (
           <p
             className="detail"

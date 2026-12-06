@@ -508,6 +508,18 @@ because it evaluated `ln μ` per ray; `Σ n ln λ0` is constant in θ, so droppi
 removed one `ln` per ray and halved the cost. `crates/umbra-infer/tests/coverage.rs`
 keeps the bound as an assertion under `--release --ignored`.
 
+**In the browser** the same sampler runs against the scene's own physics rather
+than `λ0 exp(κℓ)`: a proposed ellipse shortens each ray's path through rock by
+its chord, so that ray's opacity becomes `X_ref − ρ_bulk ℓ` and `ray_lambda`
+returns the expected counts there. The built operator is a 2-D slice, so the
+out-of-plane centre and angles are held at zero and `semi_z` fixed — an
+ellipsoid's in-plane chord does not depend on its out-of-plane semi-axis, which
+makes the model exact for this geometry rather than a projection of it. What is
+*not* exact is the shape: the default scene's void is a capsule, and A7 fits one
+axis-aligned ellipse, so the card states that it is an approximation and prints
+split-`R̂` and τ beside the intervals. The task is gated the same way as the
+native sampler: a chain above `R̂ = 1.1` reports no interval at all.
+
 ## Why these, and how they relate
 
 The classical muography method is filtered back projection, which assumes
