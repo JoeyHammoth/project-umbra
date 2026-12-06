@@ -54,7 +54,9 @@ const EXPECTED = {
   peakZ: 1.66,
   voxel: 529,
   peakAlpha: 1.0,
-  records: 6,
+  // One per completed stage: BUILD_SYSTEM, EXPECTED, SIMULATE, RECON,
+  // UNCERTAINTY, SCAN, LEE_CALIB.
+  records: 7,
   /** Toys the page's look-elsewhere calibration runs; see `LEE_TOYS` in App. */
   leeToys: 200,
   // Every voxel of a 32 x 32 grid carries a value, so every pixel is painted.
@@ -341,6 +343,38 @@ async function main() {
     if (drawn.lit !== EXPECTED.litVoxels) {
       throw new Error(
         `the density canvas painted ${String(drawn.lit)} of ${EXPECTED.litVoxels} voxels`,
+      );
+    }
+
+    // The σ map is a third canvas. Black is not a colour from its ramp: the
+    // view paints an unconstrained voxel black, so a field with none black (or
+    // all black) means the map either lost its NaNs or never arrived.
+    const uncertain = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const sigma = document.querySelector('canvas[data-testid="sigma"]');
+        if (!sigma) return { found: false };
+        const pixels = sigma.getContext('2d').getImageData(0, 0, sigma.width, sigma.height).data;
+        let black = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] + pixels[i + 1] + pixels[i + 2] === 0) black += 1;
+        }
+        return { found: true, width: sigma.width, height: sigma.height, black };
+      })()`,
+      returnByValue: true,
+    });
+    const sigmaDrawn = uncertain.result?.result?.value;
+    if (!sigmaDrawn?.found) {
+      throw new Error('the page has no sigma canvas\n' + diagnostics(client, logLines));
+    }
+    if (sigmaDrawn.width !== 32 || sigmaDrawn.height !== 32) {
+      throw new Error(
+        `the sigma canvas is ${sigmaDrawn.width} x ${sigmaDrawn.height}, not the 32 x 32 grid`,
+      );
+    }
+    if (sigmaDrawn.black === 0 || sigmaDrawn.black === 1024) {
+      throw new Error(
+        `the sigma canvas paints ${sigmaDrawn.black} of 1024 voxels black; ` +
+          'some voxels must be unconstrained (black, not a ramp colour) and some measured',
       );
     }
 
