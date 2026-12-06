@@ -55,8 +55,8 @@ const EXPECTED = {
   voxel: 529,
   peakAlpha: 1.0,
   // One per completed stage: BUILD_SYSTEM, EXPECTED, SIMULATE, RECON,
-  // UNCERTAINTY, SCAN, LEE_CALIB.
-  records: 7,
+  // UNCERTAINTY, SCAN, MCMC, LEE_CALIB.
+  records: 8,
   /** Toys the page's look-elsewhere calibration runs; see `LEE_TOYS` in App. */
   leeToys: 200,
   // Every voxel of a 32 x 32 grid carries a value, so every pixel is painted.
@@ -344,6 +344,35 @@ async function main() {
       throw new Error(
         `the density canvas painted ${String(drawn.lit)} of ${EXPECTED.litVoxels} voxels`,
       );
+    }
+
+    // A7's posterior is a paragraph, but the convergence flag is the claim: a
+    // chain that failed its gate must say so rather than print an interval.
+    const posterior = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const card = document.querySelector('[data-testid="mcmc"]');
+        if (!card) return { found: false };
+        return {
+          found: true,
+          converged: card.dataset.converged,
+          rHat: Number(card.dataset.rHat),
+          text: card.textContent || '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const mcmc = posterior.result?.result?.value;
+    if (!mcmc?.found) {
+      throw new Error('the page has no MCMC card\n' + diagnostics(client, logLines));
+    }
+    if (mcmc.converged !== 'true') {
+      throw new Error(`the MCMC card reports converged=${String(mcmc.converged)}`);
+    }
+    if (!(mcmc.rHat > 0 && mcmc.rHat <= 1.1)) {
+      throw new Error(`the MCMC card reports split-R̂ ${String(mcmc.rHat)}`);
+    }
+    if (!mcmc.text.includes('Split-R̂')) {
+      throw new Error(`the MCMC card does not state its diagnostics: ${mcmc.text.slice(0, 120)}`);
     }
 
     // The σ map is a third canvas. Black is not a colour from its ramp: the

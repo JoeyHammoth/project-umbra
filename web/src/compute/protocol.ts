@@ -155,7 +155,24 @@ export interface Results {
      */
     eulerStderr: number;
   };
-  MCMC: { samples: ArrayBufferView; logEvidence: number | null };
+  MCMC: {
+    /** Post-burn-in samples, nine values each: centre, semi-axes, angles. */
+    samples: ArrayBufferView;
+    /** 16–84th percentile interval of each centre coordinate, `[min, max, …]`. */
+    centre: ArrayBufferView;
+    /** The same for each semi-axis. */
+    semi: ArrayBufferView;
+    /** Worst split-`R̂`; above 1.1 the sampler refuses to summarise. */
+    rHat: number;
+    /** Worst integrated autocorrelation time. */
+    tau: number;
+    /** Fraction of stretch proposals accepted. */
+    acceptance: number;
+    /** False means `centre`/`semi` are `NaN` and no summary exists. */
+    converged: boolean;
+    /** Nested-sampling evidence; null until the nested task is wired. */
+    logEvidence: number | null;
+  };
   DESIGN: { utility: ArrayBufferView; greedyOrder: number[] };
   PSF: { psf: ArrayBufferView; coverage: ArrayBufferView };
   EVENT_MC: { tracks: ArrayBufferView };
@@ -194,7 +211,7 @@ export const PIPELINE_STAGES: ReadonlyArray<{ kind: TaskKind; detail: string }> 
   { kind: 'UNCERTAINTY', detail: 'Per-voxel Laplace σ for a finished fit' },
   { kind: 'SCAN', detail: 'Multi-scale template scan with nuisance profiling' },
   { kind: 'LEE_CALIB', detail: 'Look-elsewhere correction (MC + Euler characteristic)' },
-  { kind: 'MCMC', detail: 'Parametric void posterior and Bayes factor' },
+  { kind: 'MCMC', detail: 'Parametric ellipse posterior (A7), gated on split-R̂' },
   { kind: 'DESIGN', detail: 'Asimov utility map and greedy next-detector order' },
   { kind: 'PSF', detail: 'Fisher sensitivity, local PSF and coverage rose' },
   { kind: 'EVENT_MC', detail: 'Event-level muon tracks for the rain visualisation' },

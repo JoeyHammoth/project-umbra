@@ -90,6 +90,25 @@ export interface ComputeCore {
     solver: string,
   ): { sigma: Float32Array; unconstrained: number; converged: boolean };
   /**
+   * A7's ellipse posterior. The prior arrives as three `{min, max}` bounds per
+   * family, which are flattened because wasm takes plain arrays.
+   */
+  mcmc(
+    countsKey: string,
+    centre: Float32Array,
+    semi: Float32Array,
+    walkers: number,
+    steps: number,
+  ): {
+    samples: Float32Array;
+    centre: Float32Array;
+    semi: Float32Array;
+    rHat: number;
+    tau: number;
+    acceptance: number;
+    converged: boolean;
+  };
+  /**
    * The A6 score scan over stored counts. `scalesVoxels` are the template radii,
    * in voxels; the field and the amplitude map both come back for transferring.
    */
@@ -283,6 +302,41 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             converged: outcome.converged,
           },
           transfer: [transferable(sigma)],
+        };
+      }
+      case 'MCMC': {
+        const payload = request.payload as PayloadOf<'MCMC'>;
+        // `[min0, min1, min2, max0, max1, max2]`, the shape wasm takes.
+        const flatten = (bounds: Array<{ min: number; max: number }>) =>
+          Float32Array.from([
+            ...bounds.map((bound) => bound.min),
+            ...bounds.map((bound) => bound.max),
+          ]);
+        const outcome = core.mcmc(
+          payload.countsKey,
+          flatten(payload.prior.centre),
+          flatten(payload.prior.semi),
+          payload.walkers,
+          payload.steps,
+        );
+        return {
+          id,
+          type: 'result',
+          result: {
+            samples: outcome.samples,
+            centre: outcome.centre,
+            semi: outcome.semi,
+            rHat: outcome.rHat,
+            tau: outcome.tau,
+            acceptance: outcome.acceptance,
+            converged: outcome.converged,
+            logEvidence: null,
+          },
+          transfer: [
+            transferable(outcome.samples),
+            transferable(outcome.centre),
+            transferable(outcome.semi),
+          ],
         };
       }
       case 'SCAN': {

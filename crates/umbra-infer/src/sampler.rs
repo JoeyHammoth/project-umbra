@@ -256,6 +256,18 @@ impl Ensemble {
     /// Returns `None` when [`Ensemble::is_converged`] is false. The caller gets
     /// no summary rather than a summary with a caveat it could forget to print.
     pub fn summary(&self, problem: &Problem<'_>) -> Option<PosteriorSummary> {
+        self.summary_map(|unit| problem.params(unit))
+    }
+
+    /// [`Ensemble::summary`] with the caller's own parameter map.
+    ///
+    /// A pipeline whose likelihood is the scene's physics rather than
+    /// `λ0 exp(κℓ)` still needs the same quantiles and the same gate; only the
+    /// mapping from the unit cube differs.
+    pub fn summary_map<F>(&self, params: F) -> Option<PosteriorSummary>
+    where
+        F: Fn(&[f64; DIMENSIONS]) -> Option<VoidParams>,
+    {
         if !self.is_converged() || self.samples.is_empty() {
             return None;
         }
@@ -265,12 +277,12 @@ impl Ensemble {
             let c_values: Vec<f64> = self
                 .samples
                 .iter()
-                .filter_map(|unit| problem.params(unit).map(|p| f64::from(p.c[axis])))
+                .filter_map(|unit| params(unit).map(|p| f64::from(p.c[axis])))
                 .collect();
             let s_values: Vec<f64> = self
                 .samples
                 .iter()
-                .filter_map(|unit| problem.params(unit).map(|p| f64::from(p.semi[axis])))
+                .filter_map(|unit| params(unit).map(|p| f64::from(p.semi[axis])))
                 .collect();
             centre[axis] = interval(&c_values);
             semi[axis] = interval(&s_values);
@@ -309,6 +321,18 @@ fn interval(values: &[f64]) -> Bounds {
 /// If `config.walkers < 2 * DIMENSIONS` or `config.steps == 0`: both are caller
 /// errors that would otherwise produce a chain that looks fine and is not.
 pub fn sample(problem: &Problem<'_>, config: Config) -> Ensemble {
+    sample_with(|unit| problem.log_posterior(unit), config)
+}
+
+/// [`sample`] with a caller-supplied log posterior on the unit cube.
+///
+/// The prior is still the cube, so a caller with a different forward model (the
+/// scene's own physics, say) only has to provide the number; the seeding,
+/// stretch move and diagnostics are shared.
+pub fn sample_with<F>(log_posterior: F, config: Config) -> Ensemble
+where
+    F: Fn(&[f64; DIMENSIONS]) -> f64,
+{
     assert!(
         config.walkers >= 2 * DIMENSIONS,
         "an affine-invariant ensemble needs at least {} walkers, got {}",
@@ -332,19 +356,19 @@ pub fn sample(problem: &Problem<'_>, config: Config) -> Ensemble {
     // cheap hill-climb: the prior's midpoint plus a few random starts, each
     // improved by coordinate steps that shrink by half.
     let mut start = [0.5f64; DIMENSIONS];
-    let mut start_lp = problem.log_posterior(&start);
+    let mut start_lp = log_posterior(&start);
     for _ in 0..8 {
         let mut candidate = [0.0f64; DIMENSIONS];
         for value in &mut candidate {
             *value = rng.unit();
         }
-        let lp = problem.log_posterior(&candidate);
+        let lp = log_posterior(&candidate);
         if lp > start_lp {
             start = candidate;
             start_lp = lp;
         }
     }
-    let seed = hill_climb(problem, start, start_lp);
+    let seed = hill_climb(&log_posterior, start, start_lp);
 
     let mut state: Vec<[f64; DIMENSIONS]> = (0..walkers)
         .map(|_| {
@@ -355,10 +379,7 @@ pub fn sample(problem: &Problem<'_>, config: Config) -> Ensemble {
             unit
         })
         .collect();
-    let mut logp: Vec<f64> = state
-        .iter()
-        .map(|unit| problem.log_posterior(unit))
-        .collect();
+    let mut logp: Vec<f64> = state.iter().map(&log_posterior).collect();
 
     let total = config.burn_in + config.steps;
     let mut samples: Vec<[f64; DIMENSIONS]> = Vec::with_capacity(walkers * config.steps);
@@ -392,7 +413,7 @@ pub fn sample(problem: &Problem<'_>, config: Config) -> Ensemble {
                         state[partner][dim] + z * (state[index][dim] - state[partner][dim]);
                 }
                 proposed += 1;
-                let candidate = problem.log_posterior(&proposal);
+                let candidate = log_posterior(&proposal);
                 let log_ratio = (DIMENSIONS as f64 - 1.0) * z.ln() + candidate - logp[index];
                 if log_ratio >= 0.0 || rng.unit().ln() < log_ratio {
                     state[index] = proposal;
@@ -422,11 +443,14 @@ pub fn sample(problem: &Problem<'_>, config: Config) -> Ensemble {
 /// the posterior improves, and halve every step. It is not an optimiser so much
 /// as a way to get the ensemble's starting ball into the typical set; the sample
 /// is what carries the statistics.
-fn hill_climb(
-    problem: &Problem<'_>,
+fn hill_climb<F>(
+    log_posterior: &F,
     mut best: [f64; DIMENSIONS],
     mut best_lp: f64,
-) -> [f64; DIMENSIONS] {
+) -> [f64; DIMENSIONS]
+where
+    F: Fn(&[f64; DIMENSIONS]) -> f64,
+{
     let mut step = 0.2f64;
     while step > 1e-3 {
         let mut improved = true;
@@ -440,7 +464,7 @@ fn hill_climb(
                         continue;
                     }
                     candidate[dim] = value;
-                    let lp = problem.log_posterior(&candidate);
+                    let lp = log_posterior(&candidate);
                     if lp > best_lp {
                         best = candidate;
                         best_lp = lp;

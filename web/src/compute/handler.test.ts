@@ -85,6 +85,30 @@ class FakeCore implements ComputeCore {
     return { density: this.density, iterations, objective: this.reconObjective };
   }
 
+  mcmcSamples = new Float32Array([0.1, 0.2, 0.0, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0]);
+
+  mcmc(
+    countsKey: string,
+    centre: Float32Array,
+    semi: Float32Array,
+    walkers: number,
+    steps: number,
+  ) {
+    this.throwIfFailing();
+    this.calls.push(
+      `mcmc ${countsKey} ${centre.length} ${semi.length} ${walkers} ${steps}`,
+    );
+    return {
+      samples: this.mcmcSamples,
+      centre: new Float32Array([0.0, 0.1, 0.0, 0.1, 0.0, 0.0]),
+      semi: new Float32Array([0.4, 0.5, 0.4, 0.5, 1.0, 1.0]),
+      rHat: 1.0,
+      tau: 3.0,
+      acceptance: 0.3,
+      converged: true,
+    };
+  }
+
   sigmaMap = new Float32Array([0.11, Number.NaN]);
 
   uncertainty(countsKey: string, solver: string) {
@@ -256,6 +280,37 @@ test('recon transfers the density it reconstructed and reports its objective', (
   assert.equal(result.iterations, 12);
   assert.equal(result.objective, -123.5);
   assert.deepEqual(core.calls, ['recon counts-key a2-poisson-map beta=1000,memory=8 12']);
+});
+
+test('mcmc flattens the prior into arrays and transfers the posterior samples', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('MCMC', {
+      countsKey: 'counts-key',
+      prior: {
+        centre: [
+          { min: -6, max: 6 },
+          { min: -2, max: 2 },
+          { min: 0, max: 0 },
+        ],
+        semi: [
+          { min: 0.2, max: 3 },
+          { min: 0.2, max: 2 },
+          { min: 1, max: 1 },
+        ],
+        withNullModel: false,
+      },
+      walkers: 20,
+      steps: 100,
+    }),
+  );
+
+  const { result, transfer } = asResult<{ samples: Float32Array; rHat: number }>(event);
+  assert.equal(result.samples, core.mcmcSamples, 'samples are handed over, not copied');
+  assert.equal(transfer?.[0], result.samples.buffer, 'the transfer list names that buffer');
+  assert.equal(result.rHat, 1.0);
+  assert.deepEqual(core.calls, ['mcmc counts-key 6 6 20 100']);
 });
 
 test('uncertainty transfers the sigma map and says which voxels it cannot constrain', () => {
