@@ -152,6 +152,13 @@ fn seed_or_default(key: &str, default: u64) -> u64 {
         return default;
     };
     let trimmed = text.trim();
+    // A workflow input that was left blank arrives as an empty environment
+    // variable, not as an absent one. Treating that as a seed panicked the
+    // scheduled campaign before it drew a single toy; "empty" means "default"
+    // at the boundary, which is what the dispatch input's own help text says.
+    if trimmed.is_empty() {
+        return default;
+    }
     let parsed = match trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
