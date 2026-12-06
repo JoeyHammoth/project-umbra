@@ -1,0 +1,15 @@
+# Docs asset provenance registry
+#
+# Read by tools/check-licensing.sh, which runs in CI. Every file under
+# docs/assets/ must appear here, so a screenshot or diagram cannot enter the
+# tree without someone stating where it came from. Origins:
+#
+#   captured     a screenshot of this repository's own app, taken from a build
+#                in this tree. Say what it shows and how to reproduce the view.
+#   generated    produced by a tool or script in this repository. Say which.
+#   third-party  authored elsewhere. The path must also be named in
+#                THIRD-PARTY-NOTICES.md, together with its licence and notice.
+#
+# Columns: path, origin, optional note.
+
+docs/assets/lab-default-scene.png  captured  cd web && npm run dev; default scene, Reconstruction panel, 1280 px

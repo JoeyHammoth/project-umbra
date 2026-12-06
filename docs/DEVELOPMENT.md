@@ -70,7 +70,10 @@ oracle parity tests compare against. Do not import it into the build.
    `tools/fixture-origins.txt` (a `third-party` fixture must also be named in
    `THIRD-PARTY-NOTICES.md`, where its notice lives); and every file under
    `web/public/` is covered by a row of the spec's §8.4 asset inventory whose
-   licence is one this repo may ship
+   licence is one this repo may ship; and every file under `docs/assets/` is
+   registered in `tools/doc-asset-origins.txt` as `captured` (a screenshot of
+   this app, with how to reproduce the view), `generated`, or `third-party` with
+   a notice in `THIRD-PARTY-NOTICES.md`
 6. `bash tools/check-assets.sh` — every versioned asset directory matches its
    `manifest.json`: listed files exist at the recorded byte length and SHA-256,
    nothing unlisted has appeared beside them, and a manifest that cannot be
