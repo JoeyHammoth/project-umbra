@@ -19,7 +19,7 @@ use umbra_infer::{Bounds, VoidParams, VoidPrior};
 
 const CONTRAST: f32 = 0.4;
 const LAMBDA0: f32 = 1000.0;
-const DATASETS: usize = 40;
+const DATASETS: usize = 100;
 
 /// xorshift64*, enough for toys.
 struct Rng(u64);
