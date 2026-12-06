@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="UMBRA">
+  <rect width="64" height="64" fill="#0b0f14" />
+  <path d="M8 46 L32 14 L56 46" fill="none" stroke="#7fd4ff" stroke-width="4" stroke-linejoin="round" />
+  <circle cx="32" cy="30" r="6" fill="#0b0f14" stroke="#ffd479" stroke-width="3" />
+  <path d="M14 54 L50 54" stroke="#2f3a45" stroke-width="3" />
+</svg>

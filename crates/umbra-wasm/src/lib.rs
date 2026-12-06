@@ -968,8 +968,11 @@ impl Core {
                         }
                         _ => {
                             let config = A2Config::from_scene(&stored.scene);
-                            drive(PoissonMap::init(&problem, &config, &Start::default()), budget)
-                                .density
+                            drive(
+                                PoissonMap::init(&problem, &config, &Start::default()),
+                                budget,
+                            )
+                            .density
                         }
                     }
                 },
@@ -1783,7 +1786,13 @@ impl ComputeCore {
         iterations: u32,
     ) -> Result<UncertaintyResult, JsValue> {
         self.core
-            .uncertainty_at(counts_key, solver, replicates, Some(&density), Some(iterations))
+            .uncertainty_at(
+                counts_key,
+                solver,
+                replicates,
+                Some(&density),
+                Some(iterations),
+            )
             .map(UncertaintyResult::from)
             .map_err(fault)
     }
@@ -2794,7 +2803,11 @@ mod tests {
             .expect("bootstrap");
         let bootstrap = measured.bootstrap.clone().expect("the map was asked for");
         assert_eq!(bootstrap.replicates, 8, "every replicate refit");
-        assert_eq!(bootstrap.sigma.len(), laplace.sigma.len(), "one σ per voxel");
+        assert_eq!(
+            bootstrap.sigma.len(),
+            laplace.sigma.len(),
+            "one σ per voxel"
+        );
         assert_eq!(bootstrap.lower.len(), laplace.sigma.len());
         assert_eq!(bootstrap.upper.len(), laplace.sigma.len());
         assert!(
@@ -2809,7 +2822,10 @@ mod tests {
             "the worst ratio is a ratio, got {}",
             bootstrap.worst_ratio
         );
-        assert!(bootstrap.bias >= 0.0, "a mean absolute bias is not negative");
+        assert!(
+            bootstrap.bias >= 0.0,
+            "a mean absolute bias is not negative"
+        );
 
         // The same question twice is the same answer: the seed is the counts key.
         let again = core

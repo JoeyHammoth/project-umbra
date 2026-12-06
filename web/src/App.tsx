@@ -7,9 +7,11 @@ import { TaskFailure, contentKey } from './compute/bus';
 import { createBrowserCompute } from './compute/compute';
 import type { BrowserCompute, CacheKind } from './compute/compute';
 import { PIPELINE_STAGES } from './compute/protocol';
+import type { TaskKind, TaskRequest } from './compute/protocol';
 import { NOMINAL_3_SIGMA } from './plot';
 import { recordedVerdict, recordedVerdicts } from './recorded';
 import { emptyTail, wilsonInterval } from './resolution';
+import { decodeShare, encodeShare } from './share';
 import sceneJson from './scenes/default.json?raw';
 
 /** The exposure the page opens on, in seconds. */
@@ -202,10 +204,19 @@ function describe(state: BuildState, cache: CacheKind | null): string {
  * the bus caches at 3600 s, so returning to the opening exposure is instant.
  */
 export function App() {
+  // A shared link reproduces its scene and exposure. Anything unreadable opens
+  // the default scene rather than half of one.
+  const shared = useMemo(
+    () => (typeof window === 'undefined' ? null : decodeShare(window.location.hash)),
+    [],
+  );
+  const opening = shared
+    ? Math.min(MAX_EXPOSURE, Math.max(MIN_EXPOSURE, shared.exposure))
+    : DEFAULT_EXPOSURE;
   const [state, setState] = useState<BuildState>({ status: 'running' });
   const [cache, setCache] = useState<CacheKind | null>(null);
-  const [requested, setRequested] = useState(DEFAULT_EXPOSURE);
-  const [exposure, setExposure] = useState(DEFAULT_EXPOSURE);
+  const [requested, setRequested] = useState(opening);
+  const [exposure, setExposure] = useState(opening);
   const [leeToys, setLeeToys] = useState(LEE_TOYS);
   // Zero keeps the page's default cost; the button re-runs one task because
   // everything upstream of `UNCERTAINTY` shares its content key.
@@ -213,7 +224,7 @@ export function App() {
   // The scene document the whole page runs on. The Observatory edits the
   // detector pose; every stage downstream is content addressed, so a moved
   // detector rebuilds the operator and leaves the flux table alone.
-  const [scene, setScene] = useState(sceneJson);
+  const [scene, setScene] = useState(shared?.scene ?? sceneJson);
   const grid = useMemo(
     () => (JSON.parse(scene) as { grid: { origin_m: [number, number]; h_m: number } }).grid,
     [scene],
@@ -223,9 +234,10 @@ export function App() {
   // so two chains building the same keys at once would answer the second from
   // the cache and leave its worker without the state its next task needs.
   const chain = useRef<Promise<void>>(Promise.resolve());
-  // The field the bootstrap describes. A cached `RECON` is answered without
-  // leaving its fit in the worker, so the request carries what the page drew.
-  const lastFit = useRef<{ density: Float32Array; steps: number } | null>(null);
+  // The first chain after a load rebuilds the workers' state. A cached result
+  // is data, not an operator, counts or fit: answering the whole chain from
+  // IndexedDB leaves the worker that runs the next task without any of them.
+  const rebuilding = useRef(true);
 
   /**
    * One bus for the page's lifetime: a slider move must not spawn a new pool.
@@ -244,6 +256,17 @@ export function App() {
       void created.then(({ bus }) => bus.close());
     };
   }, []);
+
+  // The URL is the share button. Written whenever the settled state changes, so
+  // a copied address is always the universe on screen; replaced rather than
+  // pushed, so dragging the exposure does not fill the back button with history.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hash = encodeShare({ scene, exposure });
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash);
+    }
+  }, [scene, exposure]);
 
   // A drag fires dozens of input events; the pipeline should run once it stops.
   // The image keeps showing the previous exposure until the new one lands.
@@ -270,9 +293,12 @@ export function App() {
         const { bus, cache: kind } = await compute();
         if (!live) return;
         setCache(kind);
+        const submit = <K extends TaskKind>(task: TaskRequest<K>) =>
+          bus.submit(task, rebuilding.current ? { fresh: true } : {});
+        const rebuild = rebuilding.current;
 
         const buildPayload = { sceneJson: scene };
-        const build = await bus.submit({
+        const build = await submit({
           id: crypto.randomUUID(),
           kind: 'BUILD_SYSTEM',
           // The key is the hash of what the task reads, so an identical scene
@@ -285,7 +311,7 @@ export function App() {
         // No density: the core evaluates the scene it just built.
         const expectedPayload = { systemKey: build.systemKey };
         const expectedKey = await contentKey('EXPECTED', expectedPayload);
-        const expected = await bus.submit({
+        const expected = await submit({
           id: crypto.randomUUID(),
           kind: 'EXPECTED',
           key: expectedKey,
@@ -295,7 +321,7 @@ export function App() {
 
         const simulatePayload = { expectedKey, seed: '7', exposureSeconds: exposure };
         const countsKey = await contentKey('SIMULATE', simulatePayload);
-        const counts = await bus.submit({
+        const counts = await submit({
           id: crypto.randomUUID(),
           kind: 'SIMULATE',
           key: countsKey,
@@ -311,7 +337,7 @@ export function App() {
           params: {},
           iterations: 20,
         };
-        const recon = await bus.submit({
+        const recon = await submit({
           id: crypto.randomUUID(),
           kind: 'RECON',
           key: await contentKey('RECON', reconPayload),
@@ -321,21 +347,18 @@ export function App() {
 
         // The error bars are a task of their own: one CG solve per voxel, and
         // the fit they describe is already in the worker under this key.
-        const carried = bootstrapReplicates > 0 ? lastFit.current : null;
-        const sigmaPayload = carried
-          ? {
-              countsKey,
-              solver: 'a2-poisson-map' as const,
-              replicates: bootstrapReplicates,
-              density: carried.density,
-              iterations: carried.steps,
-            }
-          : {
-              countsKey,
-              solver: 'a2-poisson-map' as const,
-              replicates: bootstrapReplicates,
-            };
-        const sigma = await bus.submit({
+        // The error bars carry the field they describe. A `RECON` answered from
+        // the cache leaves no fit in whichever worker gets the next task, so the
+        // request cannot depend on one: offline — or on any revisit after the
+        // cache is warm — that dependency is `unknown_fit`.
+        const sigmaPayload = {
+          countsKey,
+          solver: 'a2-poisson-map' as const,
+          replicates: bootstrapReplicates,
+          density: recon.density,
+          iterations: recon.iterations,
+        };
+        const sigma = await submit({
           id: crypto.randomUUID(),
           kind: 'UNCERTAINTY',
           key: await contentKey('UNCERTAINTY', sigmaPayload),
@@ -347,7 +370,7 @@ export function App() {
         // corridor in the default scene is 1 m wide, which is two voxels at the
         // grid's 0.5 m, so the bank spans one and two.
         const scanPayload = { countsKey, scalesVoxels: [1, 2], profileNuisances: false };
-        const scan = await bus.submit({
+        const scan = await submit({
           id: crypto.randomUUID(),
           kind: 'SCAN',
           key: await contentKey('SCAN', scanPayload),
@@ -378,7 +401,7 @@ export function App() {
           steps: 400,
         };
         const mcmcStarted = performance.now();
-        const mcmc = await bus.submit({
+        const mcmc = await submit({
           id: crypto.randomUUID(),
           kind: 'MCMC',
           key: await contentKey('MCMC', mcmcPayload),
@@ -397,7 +420,7 @@ export function App() {
           u0: LEE_U0,
         };
         const leeStarted = performance.now();
-        const lee = await bus.submit({
+        const lee = await submit({
           id: crypto.randomUUID(),
           kind: 'LEE_CALIB',
           key: await contentKey('LEE_CALIB', leePayload),
@@ -411,7 +434,7 @@ export function App() {
         // its tracks arrive packed in one buffer.
         const eventPayload = { sceneKey: build.systemKey, seed: '11', tracks: 20_000 };
         const rainStarted = performance.now();
-        const rain = await bus.submit({
+        const rain = await submit({
           id: crypto.randomUUID(),
           kind: 'EVENT_MC',
           key: await contentKey('EVENT_MC', eventPayload),
@@ -421,6 +444,7 @@ export function App() {
         const rainMs = performance.now() - rainStarted;
 
         if (live) {
+          if (rebuild) rebuilding.current = false;
           setState({
             status: 'ok',
             rows: build.rows,
@@ -572,10 +596,7 @@ export function App() {
               <button
                 type="button"
                 data-testid="bootstrap-measure"
-                onClick={() => {
-                  lastFit.current = { density: shown.density, steps: shown.steps };
-                  setBootstrapReplicates(BOOTSTRAP_REPLICATES);
-                }}
+                onClick={() => setBootstrapReplicates(BOOTSTRAP_REPLICATES)}
               >
                 Refit {BOOTSTRAP_REPLICATES} Poisson draws
               </button>

@@ -878,8 +878,108 @@ async function main() {
       throw new Error(`the detector move was not announced: ${shifted.announced}`);
     }
 
+    // A shared URL is the whole state. The fragment is read and then the page is
+    // reloaded from it: a codec that round-trips in memory but never reaches the
+    // address bar would pass a hash check and fail here.
+    await client.send('Network.enable');
+    // The fragment is written from an effect, so give the move one frame to
+    // reach the address bar before reading it back.
+    await sleep(500);
+    const shared = await client.send('Runtime.evaluate', {
+      expression: 'location.hash',
+      returnByValue: true,
+    });
+    const hash = shared.result?.result?.value ?? '';
+    if (!hash.startsWith('#s=')) {
+      throw new Error(`the page does not write a share fragment: ${JSON.stringify(hash)}`);
+    }
+    const carried = JSON.parse(Buffer.from(hash.slice(3), 'base64url').toString('utf8'));
+    const carriedX = Number(
+      /"p":\s*\[\s*(-?[\d.]+)/.exec(String(carried.scene))?.[1] ?? Number.NaN,
+    );
+    if (Math.abs(carriedX - shifted.x) > 1e-6) {
+      throw new Error(
+        `the share fragment carries the detector at ${String(carriedX)}, not ${shifted.x}`,
+      );
+    }
+    await client.send('Page.reload', { ignoreCache: false });
+    await sleep(1500);
+    const restored = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const canvas = document.querySelector('[data-testid="observatory-scene"]');
+          if (canvas && Number(canvas.dataset.detectorX) === ${shifted.x}) {
+            return { found: true, x: Number(canvas.dataset.detectorX) };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const canvas = document.querySelector('[data-testid="observatory-scene"]');
+        return { found: false, x: canvas ? Number(canvas.dataset.detectorX) : null };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const sharedState = restored.result?.result?.value;
+    if (!sharedState?.found) {
+      throw new Error(
+        `reloading the shared URL left the detector at ${String(sharedState?.x)}, ` +
+          `not ${shifted.x}\n` +
+          diagnostics(client, logLines),
+      );
+    }
+
+    // Offline after a first visit: the shell, the module graph and the wasm core
+    // are cached by the service worker, so the same URL still assembles the
+    // operator. The status only reads "Assembled" when the pipeline ran, which
+    // is the part a cached document alone cannot fake.
+    await client.send('Network.emulateNetworkConditions', {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    });
+    await client.send('Page.reload', { ignoreCache: false });
+    await sleep(1500);
+    const offline = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const status = document.querySelector('[data-testid="build-status"]');
+          const heading = document.querySelector('h1');
+          if (heading && status && status.textContent.startsWith('Assembled')) {
+            return {
+              found: true,
+              controlled: Boolean(navigator.serviceWorker?.controller),
+              status: status.textContent,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          controlled: Boolean(navigator.serviceWorker?.controller),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    await client.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    const offlineLoad = offline.result?.result?.value;
+    if (!offlineLoad?.found) {
+      throw new Error(
+        `the app did not load offline (controlled=${String(offlineLoad?.controlled)}, ` +
+          `status: ${String(offlineLoad?.status).slice(0, 200)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+
     client.close();
-    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px, ${String(drew.frameMs)} ms/frame over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px, ${String(drew.frameMs)} ms/frame over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

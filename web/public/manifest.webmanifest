@@ -1,0 +1,18 @@
+{
+  "name": "UMBRA — Interactive Muon Tomography",
+  "short_name": "UMBRA",
+  "description": "Build a scene, place detectors, and solve the inverse problem: reconstruct density, test for a void, and choose the next detector.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#0b0f14",
+  "theme_color": "#0b0f14",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
