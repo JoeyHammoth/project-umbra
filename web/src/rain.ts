@@ -97,16 +97,33 @@ export const ENERGY_CEILING_GEV = 20;
  * than decoration. The alpha stays partial so overlaid tracks accumulate into a
  * density instead of painting over each other.
  */
+/**
+ * How much of the sample to paint, and where to put it.
+ *
+ * `from`/`to` let the animated view draw the sample in batches into one buffer
+ * instead of repainting every track on every frame: the work per frame is the
+ * batch, not the whole sample.
+ */
+export interface RainRange {
+  from?: number;
+  to?: number;
+  /** Buffer to paint into; a fresh one when omitted. */
+  buffer?: Uint8ClampedArray<ArrayBuffer>;
+}
+
 export function paintRain(
   tracks: ArrayLike<number>,
   stride: number,
   geometry: RainGeometry,
+  options: RainRange = {},
   ceiling = ENERGY_CEILING_GEV,
 ): { data: Uint8ClampedArray<ArrayBuffer>; drawn: number; skipped: number } {
   const { width, height, origin, h } = geometry;
-  const data = new Uint8ClampedArray(width * height * 4);
+  const data = options.buffer ?? new Uint8ClampedArray(width * height * 4);
   if (stride < 9) throw new Error(`stride ${stride} cannot hold a track`);
   const count = Math.floor(tracks.length / stride);
+  const first = Math.max(0, Math.min(count, options.from ?? 0));
+  const last = Math.max(first, Math.min(count, options.to ?? count));
   const length = (width + height) * 2;
   let drawn = 0;
 
@@ -119,7 +136,7 @@ export function paintRain(
     data[at + 3] = 255;
   };
 
-  for (let index = 0; index < count; index += 1) {
+  for (let index = first; index < last; index += 1) {
     const track = trackAt(tracks, stride, index);
     const [ox, oy] = track.origin;
     const [dx, dz] = track.direction;
@@ -147,5 +164,5 @@ export function paintRain(
       plot(sx + (ex - sx) * t, sy + (ey - sy) * t, colour[0], colour[1], colour[2]);
     }
   }
-  return { data, drawn, skipped: count - drawn };
+  return { data, drawn, skipped: last - first - drawn };
 }

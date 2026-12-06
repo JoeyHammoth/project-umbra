@@ -471,10 +471,19 @@ async function main() {
     // A12's rain is the only stage whose result is individuals rather than a
     // field. A canvas that exists but never painted passes every other check, so
     // the pixels are read back: the sampler ran, and the tracks reached it.
+    // The reveal is an animation, so wait for it to finish before reading the
+    // pixels: a half-drawn rain is not a failure, and asserting on one would be.
     const rain = await client.send('Runtime.evaluate', {
-      expression: `(() => {
+      expression: `(async () => {
         const canvas = document.querySelector('canvas[data-testid="rain"]');
         if (!canvas) return { found: false };
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          if (canvas.dataset.complete === 'true') break;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const complete = canvas.dataset.complete === 'true';
+        const frameMs = canvas.dataset.frameMs === '' ? null : Number(canvas.dataset.frameMs);
+        const frames = Number(canvas.dataset.frames);
         const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
         let lit = 0;
         for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
@@ -485,8 +494,12 @@ async function main() {
           drawn: Number(canvas.dataset.drawn),
           survivors: Number(canvas.dataset.survivors),
           lit,
+          complete,
+          frameMs,
+          frames,
         };
       })()`,
+      awaitPromise: true,
       returnByValue: true,
     });
     const drew = rain.result?.result?.value;
@@ -503,6 +516,16 @@ async function main() {
     }
     if (!(drew.lit > 0)) {
       throw new Error('the rain canvas never painted a track');
+    }
+    if (!drew.complete) {
+      throw new Error('the rain never finished its reveal');
+    }
+    // The renderer's own per-frame cost, against the 60 fps frame it is meant to
+    // fit in. This is a measurement of this machine's paint, not a device's fps.
+    if (!(drew.frameMs > 0 && drew.frameMs < 16.7)) {
+      throw new Error(
+        `the rain painted a frame in ${String(drew.frameMs)} ms (budget 16.7)`,
+      );
     }
 
     // The look-elsewhere stage is what turns a local Z into a statement about
@@ -716,8 +739,62 @@ async function main() {
       );
     }
 
+    // The Observatory is a control, not a diagram. The slider is the path a
+    // keyboard and a screen reader use, so it is the path this check drives:
+    // the schematic must move, the redraw must be measured and inside 100 ms,
+    // and the new position must be announced.
+    const observatory = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const canvas = document.querySelector('[data-testid="observatory-scene"]');
+        const slider = document.querySelector('.detector input[type="range"]');
+        const readout = document.querySelector('[data-testid="observatory-ms"]');
+        if (!canvas || !slider || !readout) return { found: false };
+        const before = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        const start = Number(canvas.dataset.detectorX);
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(slider, String(start + 1.5));
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        for (let attempt = 0; attempt < 150; attempt += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const shifted = Number(canvas.dataset.detectorX) !== start;
+          if (shifted && readout.dataset.redrawMs !== '') break;
+        }
+        const after = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        let changed = 0;
+        for (let i = 0; i < after.length; i += 1) if (before[i] !== after[i]) changed += 1;
+        return {
+          found: true,
+          start,
+          x: Number(canvas.dataset.detectorX),
+          changed,
+          ms: Number(readout.dataset.redrawMs),
+          announced: document.querySelector('[data-testid="detector-announce"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const shifted = observatory.result?.result?.value;
+    if (!shifted?.found) {
+      throw new Error('the page has no observatory\n' + diagnostics(client, logLines));
+    }
+    if (shifted.x === shifted.start) {
+      throw new Error(`the detector slider left the detector at x=${String(shifted.start)}`);
+    }
+    if (!(shifted.changed > 100)) {
+      throw new Error('moving the detector painted the same schematic');
+    }
+    if (!(shifted.ms > 0 && shifted.ms < 100)) {
+      throw new Error(
+        `the observatory redraw took ${String(shifted.ms)} ms (budget 100)`,
+      );
+    }
+    if (!shifted.announced.includes(shifted.x.toFixed(2))) {
+      throw new Error(`the detector move was not announced: ${shifted.announced}`);
+    }
+
     client.close();
-    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px]`;
+    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px, ${String(drew.frameMs)} ms/frame over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

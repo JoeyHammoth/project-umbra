@@ -1,5 +1,5 @@
 /**
- * The muon rain, drawn.
+ * The muon rain, drawn and animated.
  *
  * The panel is the same canvas the reconstruction uses — one pixel per voxel,
  * scaled by CSS — so a track lands on the voxel it crossed rather than on an
@@ -7,9 +7,13 @@
  * that the counts are individual muons arriving at angles, and that the thick
  * directions are visibly sparser than the thin ones.
  *
- * The caption states the sample size and that the picture is a projection: the
- * built operator is a 2-D slice, so a track's `z` is held at zero and the rain is
- * honest about being a slice rather than a volume.
+ * The animation streams the sample in over about a second, in batches painted
+ * into one buffer, so the cost is the batch rather than the whole sample. Each
+ * frame's cost is measured and reported; that number is this renderer's own
+ * budget, not a device's frame rate, and the caption says so.
+ *
+ * `prefers-reduced-motion: reduce` turns the animation off entirely and paints
+ * the finished picture in one pass — the same information, no movement.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -32,6 +36,17 @@ export interface RainViewProps {
   geometry: RainGeometry;
 }
 
+/** Frames to spread the reveal over: a second at 60 fps. */
+const FRAMES = 60;
+
+/** Whether the reader asked for less motion. */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof matchMedia === 'function' &&
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export function RainView({
   tracks,
   stride,
@@ -42,24 +57,68 @@ export function RainView({
 }: RainViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [drawn, setDrawn] = useState(0);
+  const [frameMs, setFrameMs] = useState<number | null>(null);
+  const [frames, setFrames] = useState(0);
+  const [complete, setComplete] = useState(false);
 
   useEffect(() => {
     const element = canvas.current;
-    if (!element) return;
-    const context = element.getContext('2d');
-    if (!context) return;
+    const context = element?.getContext('2d');
+    if (!element || !context) return;
     context.clearRect(0, 0, element.width, element.height);
+    setDrawn(0);
+    setFrameMs(null);
+    setFrames(0);
+    setComplete(false);
     if (!tracks || tracks.length === 0) {
-      setDrawn(0);
+      setComplete(true);
       return;
     }
-    const painted = paintRain(tracks, stride, geometry);
-    context.putImageData(
-      new ImageData(painted.data, geometry.width, geometry.height),
-      0,
-      0,
-    );
-    setDrawn(painted.drawn);
+    const count = Math.floor(tracks.length / stride);
+    const buffer = new Uint8ClampedArray(geometry.width * geometry.height * 4);
+    const show = () => {
+      context.putImageData(new ImageData(buffer, geometry.width, geometry.height), 0, 0);
+    };
+
+    if (prefersReducedMotion()) {
+      // One pass, no animation loop: the picture without the movement.
+      const painted = paintRain(tracks, stride, geometry, { buffer });
+      show();
+      setDrawn(painted.drawn);
+      setFrames(1);
+      setComplete(true);
+      return;
+    }
+
+    let painted = 0;
+    let frame = 0;
+    let running = true;
+    const timings: number[] = [];
+    const batch = Math.max(1, Math.ceil(count / FRAMES));
+    const step = () => {
+      if (!running) return;
+      const started = performance.now();
+      const from = painted;
+      const to = Math.min(count, from + batch);
+      const result = paintRain(tracks, stride, geometry, { from, to, buffer });
+      painted = to;
+      show();
+      timings.push(performance.now() - started);
+      frame += 1;
+      setDrawn((previous) => previous + result.drawn);
+      setFrames(frame);
+      if (painted >= count) {
+        const sorted = [...timings].sort((a, b) => a - b);
+        setFrameMs(sorted[Math.floor(sorted.length / 2)] ?? null);
+        setComplete(true);
+        return;
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return () => {
+      running = false;
+    };
   }, [tracks, stride, geometry.width, geometry.height, geometry.h, geometry.origin]);
 
   const fraction = generated > 0 ? survivors / generated : 0;
@@ -70,6 +129,9 @@ export function RainView({
         data-testid="rain"
         data-drawn={drawn}
         data-survivors={survivors}
+        data-frames={frames}
+        data-frame-ms={frameMs ?? ''}
+        data-complete={complete}
         width={geometry.width}
         height={geometry.height}
         aria-label={`Muon rain: ${survivors} muons of ${generated} drawn reached a detector, ${drawn} of them drawn crossing the scene.`}
@@ -78,6 +140,9 @@ export function RainView({
         {generated === 0
           ? 'Waiting for the muon sample…'
           : `${generated.toLocaleString('en-US')} muons drawn from the flux, ${survivors.toLocaleString('en-US')} reached a detector (${(fraction * 100).toFixed(1)}%); ${drawn} of those cross the scene above. Brighter tracks carried more energy. The slice geometry holds the out-of-plane direction at zero, so this is the operator's own plane rather than a volume.`}{' '}
+        {frameMs === null
+          ? ''
+          : `Each frame painted in ${frameMs.toFixed(1)} ms (median of ${frames}); that is this renderer's cost on this machine, not a frame rate on a device.`}{' '}
         {generated > 0 ? `The sample took ${Math.round(ms)} ms, round trip.` : ''}
       </figcaption>
     </figure>

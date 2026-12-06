@@ -599,10 +599,43 @@ What the tracks are: one flat `f32` buffer, `TRACK_STRIDE = 9` — detector,
 origin `x y z`, direction `x y z`, energy in GeV, opacity in g cm⁻². The stride
 crosses the WASM boundary with the buffer so the renderer reads it instead of
 assuming it, and `EVENT_MC` transfers the tracks and the per-cell histogram as
-one move each. In the browser the panel is a static projection onto the voxel
-grid: each track is clipped to the scene and drawn at a brightness set by its
-energy. It is **not** an animated WebGL rain, and nothing here measures 60 fps —
-see the issue for what remains.
+one move each. In the browser each track is clipped to the scene and drawn at a
+brightness set by its energy.
+
+**The rain is animated, and the animation is measured.** The sample streams in
+over 60 frames; each frame paints its batch into one pixel buffer and puts that
+buffer to the canvas, so the work per frame is the batch rather than the whole
+sample. Measured in headless Chrome with `--disable-gpu` — the 2D canvas path,
+not a GPU claim — the default scene's 15 763 survivors paint in **1.2 ms per
+frame, median of 60**, against the 16.7 ms a 60 fps frame allows. `check-browser`
+waits for the reveal to finish (a half-drawn rain is not a failure), reads the
+median frame cost off the panel, and fails above 16.7 ms. It is still not WebGL
+and still not a device frame rate: the number is this renderer's cost on the
+check's machine, and the caption on the page says so rather than implying more.
+`prefers-reduced-motion: reduce` paints the finished picture in one pass, with
+no loop at all.
+
+**The Observatory draws the experiment rather than a second reconstruction.**
+The grid, the solids the scene declares, the detector and its angular fan, and
+one bar per ray cell — from the same scene document the pipeline runs on, so a
+move cannot describe a detector the physics is not using. A pointer drag and a
+native range slider are the same control: the slider is the keyboard and
+screen-reader path, the position is printed and announced in a `role="status"`
+line, and the schematic repaints on the same frame. 400 ms after the detector
+settles, the page rebuilds on the new document; the panel's own chain
+(`BUILD_SYSTEM` → `EXPECTED` → `SIMULATE`) is what makes scrubbing possible at
+all, and a detector move costs **20.7 ms** round trip against the 100 ms the
+panel is held to.
+
+Two failures found by that check are worth recording, because both are about
+the bus rather than about drawing. The pool schedules any task on any free
+worker, and a worker's `SIMULATE` state lives only in the worker that built its
+`EXPECTED`. A cached `EXPECTED` therefore hands back a key whose state no
+worker holds, and the next task fails with `unknown_system` or `unknown_counts`
+— which is exactly what happened once the panel ran its chain beside the page's.
+The panel now runs on its own worker with a cache that never stores, and the
+page's chains are serialised, so two of them never interleave. A content key is
+not a promise that a worker remembers the key.
 
 What it does not model: L2's angular blur and soft-particle background (the
 events are L1), and multiple scattering along the track. Both are forward-model
