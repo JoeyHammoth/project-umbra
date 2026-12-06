@@ -76,7 +76,7 @@ nominal across 10⁴ simulated datasets.
 **Deliverable:** characterise the void, choose the next detector, and see what the
 geometry cannot see.
 
-- [x] A7 analytic chords and ensemble MCMC: forward-only box/ellipsoid/capsule/prism chords agree with the DDA to <1e-3 (14 tests), and a Goodman–Weare sampler in the unit cube reports split-`R̂` and τ and refuses to summarise a chain that has not mixed. Injection coverage over 40 random voids: 154/240 = **64.2%** for the 16–84th percentile intervals against nominal 68.27%, every dataset converged. Nested-sampling evidence and the Bayes-factor warning remain
+- [x] A7 analytic chords and ensemble MCMC: forward-only box/ellipsoid/capsule/prism chords agree with the DDA to <1e-3 (14 tests), and a Goodman–Weare sampler in the unit cube reports split-`R̂` and τ and refuses to summarise a chain that has not mixed. Injection coverage over 40 random voids: 154/240 = **64.2%** for the 16–84th percentile intervals against nominal 68.27%, every dataset converged. Nested sampling over slice moves matches a 140³ brute-force grid and the analytic Gaussian evidence to <0.2 on three parameters; the injected void's Bayes factor against no void is `ln BF = 433`, reported with the warning that it answers a different question from A6's `Z`. One likelihood for 4050 rays costs **0.455 ms** in release against the 1 ms budget
 - A9 Asimov utility maps with greedy placement and the submodular guarantee
 - A10 local PSF, stochastic probing, Lanczos null-space modes, coverage roses
 

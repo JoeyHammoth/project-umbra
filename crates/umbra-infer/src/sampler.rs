@@ -95,6 +95,50 @@ impl Problem<'_> {
         Some(VoidParams { c, semi, angles })
     }
 
+    /// Nested-sampling evidence for the void model.
+    ///
+    /// `log_z` is `ln ∫ L π dθ` over the prior box, i.e. prior volume included.
+    /// The likelihood's dropped constant cancels in [`Problem::log_bayes_factor`],
+    /// so it is not restored here.
+    pub fn log_evidence(
+        &self,
+        live: usize,
+        seed: u64,
+        max_iterations: usize,
+    ) -> crate::nested::Evidence {
+        crate::nested::nested(
+            |unit| {
+                let mut point = [0.0f64; DIMENSIONS];
+                point.copy_from_slice(unit);
+                self.log_posterior(&point)
+            },
+            DIMENSIONS,
+            live,
+            seed,
+            max_iterations,
+        )
+    }
+
+    /// `ln [Z_void / Z_null]`, the Bayes factor for a void against no void.
+    ///
+    /// Derived rather than re-integrated: the null model is a point (no
+    /// parameters), so `Z_null = exp(Σ [n ln λ0 − λ0])`, and the constant
+    /// `Σ n ln λ0` is exactly the one [`Problem::log_posterior`] drops. What is
+    /// left is `ln ∫ exp(logp) dθ + Σ λ0`.
+    ///
+    /// This answers a different question from A6's frequentist `Z`: a Bayes
+    /// factor compares the two models' predictive performance, and it can prefer
+    /// a void that the scan calls insignificant, or the reverse, without either
+    /// number being wrong.
+    pub fn log_bayes_factor(&self, evidence: &crate::nested::Evidence) -> f64 {
+        evidence.log_z
+            + self
+                .lambda0
+                .iter()
+                .map(|lambda| f64::from(*lambda))
+                .sum::<f64>()
+    }
+
     /// Log posterior at a point of the unit cube, up to a constant.
     ///
     /// Returns `NEG_INFINITY` outside the prior. The likelihood is Poisson on the
@@ -112,16 +156,24 @@ impl Problem<'_> {
         };
         let k = f64::from(self.contrast_per_m);
         let mut log_likelihood = 0.0f64;
+        let mut sum_mean = 0.0f64;
+        let mut sum_convolved = 0.0f64;
         for index in 0..self.rays.len() {
             let ray = self.rays[index];
             let length = f64::from(chord_len(&primitive, ray.origin, ray.dir));
-            let mean = f64::from(self.lambda0[index]) * (k * length).exp();
-            let count = f64::from(self.counts[index]);
+            let exponent = k * length;
+            let mean = f64::from(self.lambda0[index]) * exponent.exp();
             if !mean.is_finite() || mean <= 0.0 {
                 return f64::NEG_INFINITY;
             }
-            log_likelihood += count * mean.ln() - mean;
+            // `n ln μ = n ln λ0 + n κ ℓ`, and `Σ n ln λ0` does not depend on θ,
+            // so it is dropped — the same convention as the other constants.
+            // This is the difference between 1.07 ms and the spec's 1 ms for
+            // 4k rays: one `ln` per ray disappears from every evaluation.
+            sum_convolved += f64::from(self.counts[index]) * exponent;
+            sum_mean += mean;
         }
+        log_likelihood += sum_convolved - sum_mean;
         log_likelihood
     }
 }

@@ -11,6 +11,7 @@
 //! the rest of the workspace can compile against it.
 
 pub mod chords;
+pub mod nested;
 pub mod sampler;
 
 /// Parameters of an ellipsoidal void.
