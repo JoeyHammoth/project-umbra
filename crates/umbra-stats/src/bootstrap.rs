@@ -47,6 +47,12 @@ pub struct BootstrapSigma {
     pub mean: Vec<f32>,
     /// Standard deviation of the refits about that mean, one entry per voxel.
     pub sigma: Vec<f32>,
+    /// 16th percentile of the refits, one entry per voxel.
+    pub lower: Vec<f32>,
+    /// 84th percentile of the refits, one entry per voxel.
+    pub upper: Vec<f32>,
+    /// Median refit, one entry per voxel.
+    pub median: Vec<f32>,
     /// Mean refit minus the original estimate: the pipeline's bias.
     pub bias: Vec<f32>,
     /// Replicates that produced a refit of the right shape.
@@ -77,6 +83,35 @@ impl BootstrapSigma {
             return None;
         }
         Some((1.0 / (tolerance * tolerance)).ceil() as u32)
+    }
+
+    /// Coverage of the 16–84th percentile interval.
+    ///
+    /// This is the bootstrap's own interval rather than a Gaussian `±σ` about
+    /// the fit: it is asymmetric wherever the refit distribution is, and its
+    /// centre is the median rather than the estimate, so it absorbs the part of
+    /// the miss that is the pipeline's bias.
+    pub fn percentile_coverage(&self, truth: &[f32]) -> Coverage {
+        assert_eq!(self.len(), truth.len(), "one interval per voxel");
+        let mut inside = 0u32;
+        let mut total = 0u32;
+        let mut unusable = 0u32;
+        for ((lower, upper), truth) in self.lower.iter().zip(&self.upper).zip(truth) {
+            if !lower.is_finite() || !upper.is_finite() || upper <= lower {
+                unusable += 1;
+                continue;
+            }
+            total += 1;
+            if *lower <= *truth && *truth <= *upper {
+                inside += 1;
+            }
+        }
+        Coverage {
+            inside,
+            total,
+            unusable,
+            interval: wilson(inside, total),
+        }
     }
 }
 
@@ -119,9 +154,7 @@ where
     .lambda;
 
     let mut rng = Philox::new(seed, BOOTSTRAP_STREAM);
-    let mut mean = vec![0.0f64; n];
-    let mut second = vec![0.0f64; n];
-    let mut done = 0u32;
+    let mut samples: Vec<Vec<f32>> = Vec::with_capacity(replicates as usize);
     let start = std::time::Instant::now();
 
     for _ in 0..replicates {
@@ -133,37 +166,65 @@ where
         if estimate.len() != n {
             continue;
         }
-        done += 1;
-        for (index, value) in estimate.iter().enumerate() {
-            let value = f64::from(*value);
-            mean[index] += value;
-            second[index] += value * value;
-        }
+        samples.push(estimate);
     }
 
+    let done = samples.len() as u32;
     let ms_per_replicate = 1000.0 * start.elapsed().as_secs_f64() / f64::from(replicates.max(1));
     let count = f64::from(done.max(1));
     let mut out_mean = vec![0.0f32; n];
     let mut sigma = vec![0.0f32; n];
     let mut bias = vec![0.0f32; n];
+    let mut lower = vec![0.0f32; n];
+    let mut upper = vec![0.0f32; n];
+    let mut median = vec![0.0f32; n];
     if done > 0 {
         for index in 0..n {
-            let average = mean[index] / count;
-            // Sample variance about the mean; a single replicate has none.
+            // Two passes, because the one-pass `E[x²] − E[x]²` formula loses so
+            // much precision on nearly identical refits that real spread came
+            // back as zero — the bug that made half the voxels unmeasurable.
+            let average = samples
+                .iter()
+                .map(|sample| f64::from(sample[index]))
+                .sum::<f64>()
+                / count;
             let variance = if done > 1 {
-                ((second[index] - count * average * average) / (count - 1.0)).max(0.0)
+                samples
+                    .iter()
+                    .map(|sample| {
+                        let delta = f64::from(sample[index]) - average;
+                        delta * delta
+                    })
+                    .sum::<f64>()
+                    / (count - 1.0)
             } else {
                 0.0
             };
             out_mean[index] = average as f32;
             sigma[index] = variance.sqrt() as f32;
             bias[index] = (average - f64::from(rho_hat[index])) as f32;
+
+            // The percentile interval is asymmetric, so it carries the bias the
+            // symmetric ±σ map cannot: the 16th and 84th percentiles of the
+            // refits are exactly the 68.27% interval the bootstrap produces.
+            let mut column: Vec<f32> = samples.iter().map(|sample| sample[index]).collect();
+            column.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let at = |fraction: f64| {
+                let position = (fraction * (f64::from(done) - 1.0)).round() as usize;
+                column[position.min(column.len() - 1)]
+            };
+            lower[index] = at(0.158_655);
+            median[index] = at(0.5);
+            upper[index] = at(0.841_345);
         }
     }
 
     BootstrapSigma {
         mean: out_mean,
         sigma,
+        lower,
+        upper,
+        median,
         bias,
         replicates: done,
         ms_per_replicate,
@@ -370,6 +431,7 @@ mod tests {
         let map = bootstrap_sigma(&problem, &truth, 400, 0x51ED_0001, analytic_refit(path));
 
         assert_eq!(map.replicates, 400);
+        assert!(map.lower[0] < map.median[0] && map.median[0] < map.upper[0]);
         let relative = (f64::from(map.sigma[0]) - fisher).abs() / fisher;
         assert!(
             relative < 0.10,
@@ -471,5 +533,37 @@ mod tests {
         let ratio = worst_ratio(&[1.0, 2.0, 0.0], &[1.5, 0.0, 4.0]);
         assert_eq!(ratio, Some(1.5));
         assert_eq!(worst_ratio(&[0.0], &[1.0]), None);
+    }
+
+    #[test]
+    fn nearly_identical_refits_keep_a_positive_spread() {
+        // The one-pass `E[x²] − E[x]²` formula rounded this spread to zero, which
+        // is how half the observable voxels came back with no usable σ. A refit
+        // that barely moves still has a width.
+        let flux = generate_default();
+        let system = independent_rays(&[211.2]);
+        let problem = l0(&system, &flux);
+        let map = bootstrap_sigma(&problem, &[2.65], 40, 0x51ED_00AA, |counts: &[f32]| {
+            vec![2.65 + 1.0e-7 * counts[0]]
+        });
+        assert!(
+            map.sigma[0] > 0.0,
+            "σ = {} for a refit that does move",
+            map.sigma[0]
+        );
+        assert!(map.lower[0] < map.upper[0], "interval is empty");
+    }
+
+    #[test]
+    fn the_percentile_interval_brackets_the_median() {
+        let flux = generate_default();
+        let path = 211.2f32;
+        let system = independent_rays(&[path]);
+        let problem = l0(&system, &flux);
+        let map = bootstrap_sigma(&problem, &[2.65], 200, 0x51ED_00BB, analytic_refit(path));
+        assert!(map.lower[0] <= map.median[0] && map.median[0] <= map.upper[0]);
+        let interval = map.percentile_coverage(&[2.65]);
+        assert_eq!(interval.total, 1);
+        assert_eq!(interval.unusable, 0);
     }
 }

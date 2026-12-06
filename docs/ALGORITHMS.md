@@ -123,13 +123,27 @@ reports both. At the same seed and size the exact curvature converges (0 columns
 unresolved, worst residual `1.0e-6`) and gives a Fisher map 1.33× wider, so the
 refits' spread is **2.09×** the Fisher map instead of 2.79× — and coverage stays
 at **7.1%**: not one voxel moves from outside the interval to inside it.
-Centring the intervals on the mean refit, which takes the estimate's bias out of
-the question, lifts coverage to **51%** against the nominal 68.27%, with a mean
-absolute bias of 0.021 g cm⁻³. So the miss is roughly half bars that are ~1.3×
+Asking instead how often the mean refit lies within one σ of the estimate —
+`|ρ̂ − mean| ≤ σ̂`, which is a bias-against-width question, not interval coverage —
+puts **51%** of voxels inside, with a mean absolute bias of 0.021 g cm⁻³. So the miss is roughly half bars that are ~1.3×
 too narrow and half bias that no interval about the estimate can cover, and
 neither is reachable by a better curvature. Both halves are separate numbers in
 the report now (`docs/calibration/bootstrap-a2-2d-exact-prior.md`), so the fix
 can be checked against them instead of against their sum.
+
+**The percentile interval is worse, and the zero widths are the solver's.** A
+16–84th percentile interval is the bootstrap's own interval rather than a
+Gaussian `±σ`: it is asymmetric where the refits are, and centred on their median,
+so it carries bias the symmetric bars cannot. Measured, it covers **4.1%**
+[3.9, 4.3]% of voxels against the `±σ` map's 7.1% — because its width still
+scales with a spread that is too small, and moving an interval's centre cannot
+repair a bias larger than its half-width. The 514 voxels with no usable `σ` are
+not arithmetic either: the variance is now two-pass (the one-pass `E[x²] − E[x]²`
+form rounded a real `1e-7` spread to zero), and only **3** voxels have a spread
+between zero and `1e-6`; the rest return the identical field on every replicate.
+The solver pins them, a bootstrap cannot measure a spread its pipeline does not
+produce, and the count is reported rather than hidden in a rate.
+
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.
 

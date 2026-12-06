@@ -624,6 +624,10 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut centred = 0u32;
     let mut total = 0u32;
     let mut unusable = 0u32;
+    let mut percentile_inside = 0u32;
+    let mut percentile_total = 0u32;
+    let mut percentile_unusable = 0u32;
+    let mut degenerate = 0u32;
     let mut bias_total = 0.0f64;
     let mut ratios: Vec<f32> = Vec::new();
     let mut ms_per_replicate = 0.0f64;
@@ -666,6 +670,20 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         inside += measured.inside;
         total += measured.total;
         unusable += measured.unusable;
+        // The bootstrap's own interval: no Gaussian assumption about the refits,
+        // and centred on their median rather than on the fit.
+        let percentile = map.percentile_coverage(&truth);
+        percentile_inside += percentile.inside;
+        percentile_total += percentile.total;
+        percentile_unusable += percentile.unusable;
+        // A refit that returns the same field every time has no spread at all.
+        // Those voxels must not be read as zero-width bars that happen to miss,
+        // so they are counted rather than averaged into the rate.
+        for sigma in &map.sigma {
+            if *sigma > 0.0 && *sigma < 1.0e-6 {
+                degenerate += 1;
+            }
+        }
         // The same intervals, centred on the mean refit instead of the estimate.
         // Coverage against the truth mixes two failures — bars that are too
         // narrow and an estimate that sits off the truth — and splitting them is
@@ -686,6 +704,7 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let elapsed = start.elapsed().as_secs_f64();
     let measured = coverage_rate(inside, total);
+    let percentile = coverage_rate(percentile_inside, percentile_total);
     let document = bootstrap_document(
         &spec,
         &scene_path,
@@ -709,6 +728,9 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             bias_total / f64::from(total)
         },
         unusable,
+        &percentile,
+        percentile_unusable,
+        degenerate,
         &ratios,
         &fisher_map,
     );
@@ -754,6 +776,9 @@ fn bootstrap_document(
     centred_rate: f64,
     mean_bias: f64,
     unusable: u32,
+    percentile: &(f64, f64, f64),
+    percentile_unusable: u32,
+    degenerate: u32,
     ratios: &[f32],
     fisher: &SigmaMap,
 ) -> String {
@@ -825,20 +850,52 @@ fn bootstrap_document(
             "no"
         }
     ));
-    out.push_str(&format!("| Voxels with no usable σ | {unusable} |\n\n"));
+    out.push_str(&format!("| Voxels with no usable σ | {unusable} |\n"));
+    out.push_str(&format!(
+        "| Voxels with spread below 1e-6 | {degenerate} |\n\n"
+    ));
 
-    out.push_str("## The same intervals, centred on the refit mean\n\n");
+    out.push_str("## The estimate's bias against its spread\n\n");
     out.push_str(
         "Coverage against the truth measures two things at once: whether the bars are \
-         the right width, and whether the estimate sits on the truth at all. Centring \
-         the interval on the mean refit removes the second, so a rate near nominal \
-         here with a low rate above says the bars are fine and the *estimate* is \
-         biased; a low rate in both says the width itself is wrong.\n\n",
+         the right width, and whether the estimate sits on the truth at all. This row \
+         separates them by asking how often the mean refit lies within one σ of the \
+         estimate — `|ρ̂ − mean| ≤ σ̂`, not an interval around the mean. A low value \
+         with a low rate above says the *estimate* is biased away from its own refits; \
+         a low rate above with a high value here says the spread itself is too narrow.\n\n",
+    );
+
+    out.push_str("| | |\n|---|---|\n");
+    out.push_str(&format!(
+        "| Refit mean within one σ of the estimate | {:.3} |\n",
+        centred_rate
+    ));
+    out.push_str(&format!("| Mean absolute bias | {mean_bias:.4} g cm⁻³ |\n"));
+
+    out.push_str("## The percentile interval\n\n");
+    out.push_str(
+        "The ±σ table above assumes the refits are Gaussian about their mean. The 16th \
+         and 84th percentiles make no such assumption: they are the bootstrap's own \
+         68.27% interval, asymmetric wherever the refit distribution is, and centred on \
+         the median rather than on the estimate — so they carry the bias the symmetric \
+         bars cannot.\n\n",
     );
     out.push_str("| | |\n|---|---|\n");
-    out.push_str(&format!("| About the refit mean | {:.3} |\n", centred_rate));
+    out.push_str(&format!("| Observed | {:.3} |\n", percentile.0));
     out.push_str(&format!(
-        "| Mean absolute bias | {mean_bias:.4} g cm⁻³ |\n\n"
+        "| Wilson 95% | [{:.3}, {:.3}] |\n",
+        percentile.1, percentile.2
+    ));
+    out.push_str(&format!(
+        "| Contains 0.6827 | {} |\n",
+        if percentile.1 <= 0.6827 && 0.6827 <= percentile.2 {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    out.push_str(&format!(
+        "| Voxels with no usable interval | {percentile_unusable} |\n\n"
     ));
 
     out.push_str("## Bootstrap σ against the Fisher bars\n\n");
