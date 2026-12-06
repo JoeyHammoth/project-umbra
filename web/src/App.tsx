@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DensityView } from './DensityView';
+import { Observatory } from './Observatory';
 import { RainView } from './RainView';
 import { TaskFailure, contentKey } from './compute/bus';
 import { createBrowserCompute } from './compute/compute';
@@ -37,11 +38,6 @@ const LEE_U0 = 2.5;
  * beside the control, so the trade is visible instead of assumed.
  */
 const TOY_CHOICES = [50, 200, 500, 1000];
-
-/** The grid the scene's density is rasterised on, for overlays. */
-const SCENE_GRID = (
-  JSON.parse(sceneJson) as { grid: { origin_m: [number, number]; h_m: number } }
-).grid;
 
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
@@ -191,10 +187,30 @@ export function App() {
   const [requested, setRequested] = useState(DEFAULT_EXPOSURE);
   const [exposure, setExposure] = useState(DEFAULT_EXPOSURE);
   const [leeToys, setLeeToys] = useState(LEE_TOYS);
+  // The scene document the whole page runs on. The Observatory edits the
+  // detector pose; every stage downstream is content addressed, so a moved
+  // detector rebuilds the operator and leaves the flux table alone.
+  const [scene, setScene] = useState(sceneJson);
+  const grid = useMemo(
+    () => (JSON.parse(scene) as { grid: { origin_m: [number, number]; h_m: number } }).grid,
+    [scene],
+  );
   const started = useRef<Promise<BrowserCompute> | null>(null);
+  // Chains run one at a time. The pool schedules any task on any free worker,
+  // so two chains building the same keys at once would answer the second from
+  // the cache and leave its worker without the state its next task needs.
+  const chain = useRef<Promise<void>>(Promise.resolve());
 
-  /** One bus for the page's lifetime: a slider move must not spawn a new pool. */
-  const compute = (): Promise<BrowserCompute> => (started.current ??= createBrowserCompute());
+  /**
+   * One bus for the page's lifetime: a slider move must not spawn a new pool.
+   *
+   * Stable identity matters as a prop: the Observatory rebuilds on it, and a new
+   * function per render would re-run its pipeline on every parent render.
+   */
+  const compute = useCallback(
+    (): Promise<BrowserCompute> => (started.current ??= createBrowserCompute()),
+    [],
+  );
 
   useEffect(() => {
     const created = compute();
@@ -214,12 +230,22 @@ export function App() {
   useEffect(() => {
     let live = true;
     void (async () => {
+      const previous = chain.current;
+      let release = () => {};
+      chain.current = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await previous;
+      if (!live) {
+        release();
+        return;
+      }
       try {
         const { bus, cache: kind } = await compute();
         if (!live) return;
         setCache(kind);
 
-        const buildPayload = { sceneJson };
+        const buildPayload = { sceneJson: scene };
         const build = await bus.submit({
           id: crypto.randomUUID(),
           kind: 'BUILD_SYSTEM',
@@ -414,6 +440,8 @@ export function App() {
           code: error instanceof TaskFailure ? error.code : 'bus',
           message: error instanceof Error ? error.message : String(error),
         });
+      } finally {
+        release();
       }
     })();
     return () => {
@@ -421,7 +449,7 @@ export function App() {
     };
     // A new toy count re-runs the calibration. Everything upstream shares a
     // content key, so the bus answers from cache and only the toys are computed.
-  }, [exposure, leeToys]);
+  }, [exposure, leeToys, scene]);
 
   const shown = state.status === 'ok' ? state : null;
   // The rate the page quotes is a measurement, so it carries the interval that
@@ -442,6 +470,8 @@ export function App() {
         </p>
       </header>
 
+      <Observatory sceneJson={scene} exposure={exposure} onSceneChange={setScene} />
+
       <section aria-labelledby="reconstruction">
         <h2 id="reconstruction">Reconstruction</h2>
         <DensityView
@@ -450,8 +480,8 @@ export function App() {
           sigma={shown?.sigma ?? null}
           sigmaUnconstrained={shown?.sigmaUnconstrained ?? 0}
           sigmaConverged={shown?.sigmaConverged ?? true}
-          gridOrigin={SCENE_GRID.origin_m}
-          gridH={SCENE_GRID.h_m}
+          gridOrigin={grid.origin_m}
+          gridH={grid.h_m}
           voidEllipse={
             shown?.mcmc.converged
               ? {
@@ -490,8 +520,8 @@ export function App() {
           geometry={{
             width: shown?.grid ?? 1,
             height: Math.max(1, Math.ceil((shown?.cols ?? 1) / (shown?.grid ?? 1))),
-            origin: SCENE_GRID.origin_m,
-            h: SCENE_GRID.h_m,
+            origin: grid.origin_m,
+            h: grid.h_m,
           }}
         />
         {shown ? (
