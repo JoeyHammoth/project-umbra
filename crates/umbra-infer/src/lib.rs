@@ -10,6 +10,8 @@
 //! roadmap ticket; this file fixes the parameterisation and the result shape so
 //! the rest of the workspace can compile against it.
 
+pub mod chords;
+
 /// Parameters of an ellipsoidal void.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoidParams {

@@ -9,5 +9,9 @@ description = "Parametric Bayesian void inversion: analytic chords, ensemble MCM
 
 [dependencies]
 umbra-core.workspace = true
-umbra-forward.workspace = true
 umbra-physics.workspace = true
+
+[dev-dependencies]
+# The chord tests compare against the DDA in `umbra-forward`; the library
+# itself needs only the primitive definitions.
+umbra-forward.workspace = true
