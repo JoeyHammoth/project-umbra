@@ -38,6 +38,22 @@ export const SIGMA_RAMP: readonly Stop[] = [
   [1, 236, 246, 240],
 ];
 
+/**
+ * A sequential ramp for an uncertainty: near-black → deep teal → pale mint.
+ *
+ * Distinct from both other ramps on purpose. A σ map is not a density and not a
+ * significance: reading it off the density ramp would invite reading a wide bar
+ * as dense rock, and off the `Z` ramp would invite reading it as a detection.
+ * Unconstrained voxels are painted pure black by the view, so the smallest real
+ * width can still be told apart from "no answer at all".
+ */
+export const WIDTH_RAMP: readonly Stop[] = [
+  [0, 14, 22, 26],
+  [0.45, 32, 96, 104],
+  [0.75, 96, 190, 176],
+  [1, 226, 250, 238],
+];
+
 /** Full scale of the `Z` panel, in sigma. */
 export const Z_CEILING = 5;
 
@@ -73,6 +89,11 @@ export function sigmaAt(t: number): [number, number, number] {
   return colourAt(SIGMA_RAMP, t);
 }
 
+/** Colour for a σ at fraction `t` of its window. */
+export function widthAt(t: number): [number, number, number] {
+  return colourAt(WIDTH_RAMP, t);
+}
+
 /** The ramp as a CSS gradient, so the legend and the pixels cannot drift apart. */
 export function legendOf(ramp: readonly Stop[]): string {
   return `linear-gradient(90deg, ${ramp
@@ -82,6 +103,7 @@ export function legendOf(ramp: readonly Stop[]): string {
 
 export const DENSITY_LEGEND = legendOf(RAMP);
 export const SIGMA_LEGEND = legendOf(SIGMA_RAMP);
+export const WIDTH_LEGEND = legendOf(WIDTH_RAMP);
 
 /** The window a field is drawn on, in the field's own units. */
 export interface Window {

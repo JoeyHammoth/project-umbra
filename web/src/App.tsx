@@ -61,6 +61,12 @@ type BuildState =
       density: Float32Array;
       /** The scan's `Z` at every voxel, so the view can draw the statistic. */
       z: Float32Array;
+      /** Per-voxel Laplace σ for that fit; `NaN` where no ray constrains it. */
+      sigma: Float32Array;
+      /** How many voxels the geometry cannot constrain. */
+      sigmaUnconstrained: number;
+      /** Whether the σ solve met its tolerance. */
+      sigmaConverged: boolean;
       steps: number;
       objective: number | null;
       peakZ: number;
@@ -220,6 +226,17 @@ export function App() {
           payload: reconPayload,
         });
 
+        // The error bars are a task of their own: one CG solve per voxel, and
+        // the fit they describe is already in the worker under this key.
+        const sigmaPayload = { countsKey, solver: 'a2-poisson-map' as const };
+        const sigma = await bus.submit({
+          id: crypto.randomUUID(),
+          kind: 'UNCERTAINTY',
+          key: await contentKey('UNCERTAINTY', sigmaPayload),
+          priority: 0,
+          payload: sigmaPayload,
+        });
+
         // A6 asks where a deficit of the reference density would fit best. The
         // corridor in the default scene is 1 m wide, which is two voxels at the
         // grid's 0.5 m, so the bank spans one and two.
@@ -262,6 +279,9 @@ export function App() {
             counts: counts.counts,
             density: recon.density as Float32Array,
             z: scan.z as Float32Array,
+            sigma: sigma.sigma as Float32Array,
+            sigmaUnconstrained: sigma.unconstrained,
+            sigmaConverged: sigma.converged,
             steps: recon.iterations,
             objective: recon.objective,
             peakZ: scan.maxZ,
@@ -322,6 +342,9 @@ export function App() {
         <DensityView
           density={shown?.density ?? null}
           z={shown?.z ?? null}
+          sigma={shown?.sigma ?? null}
+          sigmaUnconstrained={shown?.sigmaUnconstrained ?? 0}
+          sigmaConverged={shown?.sigmaConverged ?? true}
           width={shown?.grid ?? 1}
           summary={
             shown

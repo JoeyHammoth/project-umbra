@@ -28,12 +28,14 @@ import { GlobalPPlot } from './GlobalPPlot';
 import {
   DENSITY_LEGEND,
   SIGMA_LEGEND,
+  WIDTH_LEGEND,
   WINDOW_HIGH,
   WINDOW_LOW,
   Z_CEILING,
   rampAt,
   rangeOf,
   sigmaAt,
+  widthAt,
 } from './ramp.ts';
 
 export interface DensityViewProps {
@@ -61,6 +63,12 @@ export interface DensityViewProps {
   leeU0?: number;
   /** The largest maximum in the null, where the measured curve stops. */
   leeMaxZ?: number;
+  /** Per-voxel Laplace σ in g cm⁻³; null before the map lands. */
+  sigma?: Float32Array | null;
+  /** Voxels the geometry cannot constrain, painted black rather than guessed. */
+  sigmaUnconstrained?: number;
+  /** Whether the σ solve met its tolerance, stated in the caption. */
+  sigmaConverged?: boolean;
 }
 
 /**
@@ -117,6 +125,44 @@ export function paintScan(
   return { data, height };
 }
 
+/**
+ * Fills an `ImageData` with the σ map, across the finite values' own range.
+ *
+ * A `NaN` voxel is painted opaque black: it means "no ray constrains this", and
+ * a colour from the ramp would make it look like a measured zero. The range is
+ * taken from the finite entries, so a map with a few unconstrained voxels is not
+ * flattened by them either.
+ */
+export function paintSigma(
+  sigma: Float32Array,
+  width: number,
+): { data: Uint8ClampedArray<ArrayBuffer>; height: number; lo: number; hi: number } {
+  const height = Math.max(1, Math.ceil(sigma.length / width));
+  const data = new Uint8ClampedArray(width * height * 4);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const value of sigma) {
+    if (!Number.isFinite(value)) continue;
+    lo = Math.min(lo, value);
+    hi = Math.max(hi, value);
+  }
+  if (!(hi > lo)) {
+    lo = 0;
+    hi = 1;
+  }
+  const span = hi - lo;
+  for (let index = 0; index < sigma.length; index += 1) {
+    const value = sigma[index] ?? Number.NaN;
+    data[index * 4 + 3] = 255;
+    if (!Number.isFinite(value)) continue;
+    const [r, g, b] = widthAt(span > 0 ? (value - lo) / span : 0.5);
+    data[index * 4] = r;
+    data[index * 4 + 1] = g;
+    data[index * 4 + 2] = b;
+  }
+  return { data, height, lo, hi };
+}
+
 /** Draws `painted` into `canvas`, sizing it to the field. */
 function draw(
   canvas: HTMLCanvasElement | null,
@@ -150,9 +196,13 @@ export function DensityView({
   leeEulerStderr = 0,
   leeU0 = 0,
   leeMaxZ = 0,
+  sigma = null,
+  sigmaUnconstrained = 0,
+  sigmaConverged = true,
 }: DensityViewProps) {
   const densityCanvas = useRef<HTMLCanvasElement | null>(null);
   const scanCanvas = useRef<HTMLCanvasElement | null>(null);
+  const sigmaCanvas = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<{
     x: number;
     y: number;
@@ -176,6 +226,13 @@ export function DensityView({
     if (!z || z.length === 0) return;
     draw(scanCanvas.current, paintScan(z, width), width);
   }, [z, width]);
+
+  const paintedSigma = sigma && sigma.length > 0 ? paintSigma(sigma, width) : null;
+
+  useEffect(() => {
+    if (!paintedSigma) return;
+    draw(sigmaCanvas.current, paintedSigma, width);
+  }, [paintedSigma, width]);
 
   /**
    * Voxel under the pointer, shared by both panels so the readout agrees with
@@ -284,6 +341,31 @@ export function DensityView({
                 · voxel ({hover.x}, {hover.y}) Z = {hover.z.toFixed(2)}
               </span>
             ) : null}
+          </figcaption>
+        </figure>
+      ) : null}
+
+      {paintedSigma ? (
+        <figure className="density">
+          <canvas
+            ref={sigmaCanvas}
+            data-testid="sigma"
+            role="img"
+            aria-label={`Per-voxel uncertainty, ${paintedSigma.lo.toFixed(3)} to ${paintedSigma.hi.toFixed(3)} g cm⁻³, ${sigmaUnconstrained} voxels unconstrained`}
+          />
+          <div className="density-legend" aria-hidden="true">
+            <span>{paintedSigma.lo.toFixed(3)}</span>
+            <span className="density-ramp" style={{ background: WIDTH_LEGEND }} />
+            <span>{paintedSigma.hi.toFixed(3)} g cm⁻³</span>
+          </div>
+          <figcaption>
+            {`Laplace σ over the finite values, ${paintedSigma.lo.toFixed(3)}–${paintedSigma.hi.toFixed(3)} g cm⁻³. `}
+            {sigmaUnconstrained > 0
+              ? `${sigmaUnconstrained} voxels are painted black because no ray constrains them — an interval there would be the prior's assertion, not a measurement. `
+              : 'Every voxel is constrained by at least one ray. '}
+            {sigmaConverged
+              ? 'The diagonal solve met its tolerance.'
+              : 'The diagonal solve did not meet its tolerance, so these widths are a lower bound at best.'}
           </figcaption>
         </figure>
       ) : null}
