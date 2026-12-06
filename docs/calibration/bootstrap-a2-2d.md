@@ -10,7 +10,7 @@ Counts are re-drawn from the fitted `λ̂` and the same solver refits each repli
 | Datasets | 40 |
 | Replicates each | 60 |
 | Seed | `0x7` |
-| Cost | 23.4 ms/replicate, 56.9 s total |
+| Cost | 11.9 ms/replicate, 29.2 s total |
 | Observable voxels | 641 of 1024 |
 | Fisher solve | 0 unresolved, worst residual 9.99e-7 |
 
@@ -24,15 +24,26 @@ Nominal 68.27%: the fraction of voxels with `|ρ̂ − ρ_true| ≤ σ̂`. Voxel
 | Wilson 95% | [0.068, 0.073] |
 | Contains 0.6827 | no |
 | Voxels with no usable σ | 514 |
+| Voxels with spread below 1e-6 | 3 |
 
-## The same intervals, centred on the refit mean
+## The estimate's bias against its spread
 
-Coverage against the truth measures two things at once: whether the bars are the right width, and whether the estimate sits on the truth at all. Centring the interval on the mean refit removes the second, so a rate near nominal here with a low rate above says the bars are fine and the *estimate* is biased; a low rate in both says the width itself is wrong.
+Coverage against the truth measures two things at once: whether the bars are the right width, and whether the estimate sits on the truth at all. This row separates them by asking how often the mean refit lies within one σ of the estimate — `|ρ̂ − mean| ≤ σ̂`, not an interval around the mean. A low value with a low rate above says the *estimate* is biased away from its own refits; a low rate above with a high value here says the spread itself is too narrow.
 
 | | |
 |---|---|
-| About the refit mean | 0.512 |
+| Refit mean within one σ of the estimate | 0.512 |
 | Mean absolute bias | 0.0210 g cm⁻³ |
+## The percentile interval
+
+The ±σ table above assumes the refits are Gaussian about their mean. The 16th and 84th percentiles make no such assumption: they are the bootstrap's own 68.27% interval, asymmetric wherever the refit distribution is, and centred on the median rather than on the estimate — so they carry the bias the symmetric bars cannot.
+
+| | |
+|---|---|
+| Observed | 0.041 |
+| Wilson 95% | [0.039, 0.043] |
+| Contains 0.6827 | no |
+| Voxels with no usable interval | 1197 |
 
 ## Bootstrap σ against the Fisher bars
 
@@ -40,7 +51,7 @@ Median ratio of bootstrap σ to Fisher σ over every covered voxel: **2.79×**. 
 
 ## What a decision would need
 
-A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 23.4 ms each that is 1.0 min per dataset, and this report's 60 replicates give a ±12.9% interval on the spread.
+A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 11.9 ms each that is 0.5 min per dataset, and this report's 60 replicates give a ±12.9% interval on the spread.
 
 ## Verdict
 
