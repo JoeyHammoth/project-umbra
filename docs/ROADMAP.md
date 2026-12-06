@@ -29,6 +29,7 @@ sampled at any exposure — verifiable against the CT lab and analytic chords.
 - [x] 2-D DDA traversal producing exact `L_ij`, with an analytic-chord oracle test
 - [x] L0 and L1 forward model with exact gradients
 - [x] Checkpointed binomial Poisson simulator (monotone exposure scrubbing)
+- [x] Event-level muon Monte Carlo (A12): `umbra_physics::event_mc` picks a ray cell by `k_i Φ(>E_cut, θ_i)`, draws the energy from the same `Φ` column `λ` uses, and keeps the muon when it clears `E_min(X)`. Against the forward model, survivors per cell follow `λ` at **10⁶ events** — χ² 23.08 on 14 df, p = 0.059 (`10⁵`: χ² 15.34, p = 0.355) — with the opacity measured by a DDA walk rather than read from `L`, so the two paths share the scene and not the operator. Two mistakes the χ² caught are recorded in §A12: weighting cells by acceptance alone (χ² 6063), and a sampling cut above a thin cell's `E_min` (a 1.18× over-share). Tracks are one packed buffer, 9 floats each, and 65 536 events take **93 ms** against the 300 ms budget. The browser draws them as a static projection; the animated WebGL renderer and its fps budget are still open (#23)
 - [x] Python oracle parity harness
 
 Exit criteria: opacity from traversal matches analytic chords to tolerance for

@@ -125,6 +125,21 @@ export interface ComputeCore {
     toys: number,
     u0: number,
   ): LeeCalibrationOut;
+  /**
+   * A12's event sample. The tracks are packed, so the stride is part of the
+   * result rather than a constant the renderer assumes.
+   */
+  eventMc(
+    systemKey: string,
+    seed: bigint,
+    tracks: number,
+  ): {
+    tracks: Float32Array;
+    counts: Uint32Array;
+    stride: number;
+    generated: number;
+    survivors: number;
+  };
 }
 
 /**
@@ -399,6 +414,26 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             eulerStderr: outcome.eulerStderr,
           },
           transfer: [transferable(globalPValues)],
+        };
+      }
+      case 'EVENT_MC': {
+        const payload = request.payload as PayloadOf<'EVENT_MC'>;
+        const outcome = core.eventMc(payload.sceneKey, BigInt(payload.seed), payload.tracks);
+        // Read once each: a wasm getter converts the vector on every call, and
+        // the transfer list has to name the buffers actually handed over.
+        const tracks = outcome.tracks;
+        const counts = outcome.counts;
+        return {
+          id,
+          type: 'result',
+          result: {
+            tracks,
+            counts,
+            stride: outcome.stride,
+            generated: outcome.generated,
+            survivors: outcome.survivors,
+          },
+          transfer: [transferable(tracks), transferable(counts)],
         };
       }
       default:

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { DensityView } from './DensityView';
+import { RainView } from './RainView';
 import { TaskFailure, contentKey } from './compute/bus';
 import { createBrowserCompute } from './compute/compute';
 import type { BrowserCompute, CacheKind } from './compute/compute';
@@ -97,6 +98,14 @@ type BuildState =
         samples: number;
         logBayesFactor: number | null;
         /** Round trip of the task, including the nested evidence run. */
+        ms: number;
+      };
+      /** A12's event sample: individuals, not counts. */
+      rain: {
+        tracks: Float32Array;
+        stride: number;
+        generated: number;
+        survivors: number;
         ms: number;
       };
       steps: number;
@@ -332,6 +341,20 @@ export function App() {
         });
         const leeMs = performance.now() - leeStarted;
 
+        // A12: the events the counts are a summary of. This is the only stage
+        // whose result is a picture of individual muons rather than a field, and
+        // its tracks arrive packed in one buffer.
+        const eventPayload = { sceneKey: build.systemKey, seed: '11', tracks: 20_000 };
+        const rainStarted = performance.now();
+        const rain = await bus.submit({
+          id: crypto.randomUUID(),
+          kind: 'EVENT_MC',
+          key: await contentKey('EVENT_MC', eventPayload),
+          priority: 2,
+          payload: eventPayload,
+        });
+        const rainMs = performance.now() - rainStarted;
+
         if (live) {
           setState({
             status: 'ok',
@@ -356,6 +379,13 @@ export function App() {
               samples: (mcmc.samples as Float32Array).length / 9,
               logBayesFactor: (mcmc.logBayesFactor as number | null | undefined) ?? null,
               ms: mcmcMs,
+            },
+            rain: {
+              tracks: rain.tracks as Float32Array,
+              stride: rain.stride as number,
+              generated: rain.generated as number,
+              survivors: rain.survivors as number,
+              ms: rainMs,
             },
             steps: recon.iterations,
             objective: recon.objective,
@@ -450,6 +480,19 @@ export function App() {
           leeEulerStderr={shown?.lee.eulerStderr ?? 0}
           leeU0={LEE_U0}
           leeMaxZ={shown?.lee.maxToyZ ?? 0}
+        />
+        <RainView
+          tracks={shown?.rain.tracks ?? null}
+          stride={shown?.rain.stride ?? 9}
+          generated={shown?.rain.generated ?? 0}
+          survivors={shown?.rain.survivors ?? 0}
+          ms={shown?.rain.ms ?? 0}
+          geometry={{
+            width: shown?.grid ?? 1,
+            height: Math.max(1, Math.ceil((shown?.cols ?? 1) / (shown?.grid ?? 1))),
+            origin: SCENE_GRID.origin_m,
+            h: SCENE_GRID.h_m,
+          }}
         />
         {shown ? (
           <p
