@@ -82,6 +82,14 @@ export interface ComputeCore {
     iterations: number,
   ): { density: Float32Array; iterations: number; objective?: number };
   /**
+   * The Laplace σ map for the last `RECON` on these counts. `NaN` entries are
+   * voxels no ray constrains; they are counted separately, not drawn as bars.
+   */
+  uncertainty(
+    countsKey: string,
+    solver: string,
+  ): { sigma: Float32Array; unconstrained: number; converged: boolean };
+  /**
    * The A6 score scan over stored counts. `scalesVoxels` are the template radii,
    * in voxels; the field and the amplitude map both come back for transferring.
    */
@@ -258,6 +266,23 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             objective: outcome.objective ?? null,
           },
           transfer: [transferable(density)],
+        };
+      }
+      case 'UNCERTAINTY': {
+        const payload = request.payload as PayloadOf<'UNCERTAINTY'>;
+        const outcome = core.uncertainty(payload.countsKey, payload.solver);
+        // Read once: a wasm getter converts the vector on every call, and the
+        // transfer list must name the buffer actually handed over.
+        const sigma = outcome.sigma;
+        return {
+          id,
+          type: 'result',
+          result: {
+            sigma,
+            unconstrained: outcome.unconstrained,
+            converged: outcome.converged,
+          },
+          transfer: [transferable(sigma)],
         };
       }
       case 'SCAN': {

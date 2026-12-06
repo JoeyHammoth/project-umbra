@@ -24,8 +24,10 @@ use umbra_core::{stream_id, Philox};
 use umbra_forward::{build_system_2d, expected as expected_counts, SceneSpec, System};
 use umbra_physics::{generate_default, Fidelity, FluxTable};
 use umbra_recon::{
-    A1Config, A2Config, Control, PoissonMap, Problem, Solver, Start, TransmissionEm,
+    tv_curvature, A1Config, A2Config, Control, PoissonMap, Problem, ResultCard, Solver, SolverKind,
+    Start, TransmissionEm,
 };
+use umbra_stats::laplace::{LaplaceConfig, Uncertainty};
 use umbra_stats::{lee_calibrate_with, scan_with_map, LeeConfig, ScanConfig, ScanProblem};
 use wasm_bindgen::prelude::*;
 
@@ -33,7 +35,7 @@ use wasm_bindgen::prelude::*;
 ///
 /// The TypeScript client compares this against its own expectation at startup,
 /// so a stale cached `.wasm` fails loudly instead of silently mismatching.
-pub const API_VERSION: &str = "0.4.0";
+pub const API_VERSION: &str = "0.5.0";
 
 /// Task id mixed into a `SIMULATE` stream id.
 ///
@@ -144,6 +146,17 @@ pub struct ReconOutcome {
     pub iterations: u32,
     /// Final objective, for the solvers that have one.
     pub objective: Option<f64>,
+}
+
+/// Result of `UNCERTAINTY`: the per-voxel Laplace map for a finished fit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UncertaintyOutcome {
+    /// One entry per voxel, in g cm⁻³. `NaN` where no ray constrains it.
+    pub sigma: Vec<f32>,
+    /// Voxels the geometry cannot see, reported rather than shaped like a bar.
+    pub unconstrained: u32,
+    /// Whether the conjugate-gradient diagonal met its tolerance everywhere.
+    pub converged: bool,
 }
 
 /// Result of `SCAN`, matching `Results.SCAN` in the client.
@@ -277,6 +290,9 @@ pub struct Core {
     systems: HashMap<String, StoredSystem>,
     expected: HashMap<String, StoredExpected>,
     counts: HashMap<String, StoredCounts>,
+    /// The density each `RECON` produced, so `UNCERTAINTY` can be asked about
+    /// the fit that was shown rather than about a field the caller re-sends.
+    fits: HashMap<String, Vec<f32>>,
     /// The flux table is ~megabytes of interpolation data; build it once.
     flux: Option<FluxTable>,
 }
@@ -581,7 +597,7 @@ impl Core {
             exposure_s,
             stored.scene.forward_params(),
         );
-        match solver {
+        let outcome = match solver {
             "a1-transmission-em" => {
                 if fidelity != Fidelity::L0 {
                     // A1's model is Beer–Lambert. On L1 or L2 data it is a model
@@ -595,26 +611,147 @@ impl Core {
                 }
                 let mut config = A1Config::from_scene(&stored.scene);
                 apply_a1(&mut config, params)?;
-                Ok(drive(
+                drive(
                     TransmissionEm::with_start(&problem, config, &Start::default()),
                     iterations,
-                ))
+                )
             }
             "a2-poisson-map" => {
                 let mut config = A2Config::from_scene(&stored.scene);
                 apply_a2(&mut config, params)?;
-                Ok(drive(
+                drive(
                     PoissonMap::init(&problem, &config, &Start::default()),
                     iterations,
-                ))
+                )
             }
-            other => Err(CoreError::new(
-                "unimplemented",
-                format!(
-                    "solver `{other}` has no worker entry point yet; a1-transmission-em and a2-poisson-map are wired"
-                ),
-            )),
-        }
+            other => {
+                return Err(CoreError::new(
+                    "unimplemented",
+                    format!(
+                        "solver `{other}` has no worker entry point yet; a1-transmission-em and a2-poisson-map are wired"
+                    ),
+                ));
+            }
+        };
+        // Everything the error bars need is already here; storing the field
+        // makes `UNCERTAINTY` a question about the fit that was shown, not about
+        // a second copy the caller could have altered.
+        self.fits
+            .insert(counts_key.to_string(), outcome.density.clone());
+        Ok(outcome)
+    }
+
+    /// `UNCERTAINTY`: the per-voxel Laplace σ map for a finished `RECON`.
+    ///
+    /// The map is a boundary task of its own rather than part of `RECON` because
+    /// it costs one conjugate-gradient solve per voxel, and a solver sweep that
+    /// already ran 400 iterations should not pay for it when no card asks. The
+    /// prior is the one the fit used: A2's TV majoriser, or none for A1, whose
+    /// card is a data-only Fisher map.
+    ///
+    /// Voxels no ray responds to come back as `NaN` rather than as a fabricated
+    /// width; the count is reported separately so a card can say "unconstrained"
+    /// instead of drawing a bar it did not measure.
+    pub fn uncertainty(
+        &self,
+        counts_key: &str,
+        solver: &str,
+    ) -> Result<UncertaintyOutcome, CoreError> {
+        let density = self.fits.get(counts_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_fit",
+                format!("no reconstruction for `{counts_key}`: run RECON first"),
+            )
+        })?;
+        let stored_counts = self.counts.get(counts_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_counts",
+                format!("no counts for key `{counts_key}`: run SIMULATE first"),
+            )
+        })?;
+        let stored_expected = self
+            .expected
+            .get(&stored_counts.expected_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_expected",
+                    format!(
+                        "counts `{counts_key}` name missing expected counts `{}`",
+                        stored_counts.expected_key
+                    ),
+                )
+            })?;
+        let stored = self
+            .systems
+            .get(&stored_expected.system_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_system",
+                    format!(
+                        "no system for key `{}`: run BUILD_SYSTEM first",
+                        stored_expected.system_key
+                    ),
+                )
+            })?;
+        let counts: Vec<f32> = stored_counts
+            .counts
+            .iter()
+            .map(|count| *count as f32)
+            .collect();
+        let flux = self
+            .flux
+            .as_ref()
+            .ok_or_else(|| CoreError::new("flux", "no flux table: run BUILD_SYSTEM first"))?;
+        let problem = Problem::new(
+            &stored.system,
+            &counts,
+            flux,
+            stored_expected.fidelity,
+            stored_counts.exposure_s,
+            stored.scene.forward_params(),
+        );
+        let (kind, prior) = match solver {
+            "a1-transmission-em" => (SolverKind::TransmissionEm, None),
+            "a2-poisson-map" => {
+                let config = A2Config::from_scene(&stored.scene);
+                (
+                    SolverKind::PoissonMap,
+                    Some(tv_curvature(
+                        &problem,
+                        density,
+                        config.beta,
+                        config.huber_eps,
+                    )),
+                )
+            }
+            other => {
+                return Err(CoreError::new(
+                    "unimplemented",
+                    format!("solver `{other}` has no uncertainty entry point yet"),
+                ));
+            }
+        };
+        let card = ResultCard::new(
+            kind,
+            &problem,
+            density,
+            prior.as_ref(),
+            &LaplaceConfig::default(),
+        );
+        let sigma = card
+            .sigma
+            .sigma
+            .iter()
+            .map(|entry| match entry {
+                Uncertainty::Sigma(value) => *value,
+                Uncertainty::Unconstrained => f32::NAN,
+            })
+            .collect();
+        Ok(UncertaintyOutcome {
+            sigma,
+            unconstrained: card.unconstrained() as u32,
+            converged: card.has_error_bars(),
+        })
     }
 
     /// The observation a counts key names: operator, λ⁰, ∂λ/∂X and the density.
@@ -1103,6 +1240,24 @@ impl ComputeCore {
             .map_err(fault)
     }
 
+    /// `UNCERTAINTY`: the per-voxel Laplace σ map for the last `RECON` on these
+    /// counts, as a `Float32Array` the worker transfers.
+    ///
+    /// A separate task because the map costs one conjugate-gradient solve per
+    /// voxel; `NaN` marks a voxel no ray constrains, so the page can say so
+    /// instead of drawing a bar with nothing behind it.
+    #[wasm_bindgen(js_name = uncertainty)]
+    pub fn uncertainty(
+        &self,
+        counts_key: &str,
+        solver: &str,
+    ) -> Result<UncertaintyResult, JsValue> {
+        self.core
+            .uncertainty(counts_key, solver)
+            .map(UncertaintyResult::from)
+            .map_err(fault)
+    }
+
     /// `SCAN`: the A6 score scan over stored counts, returning the `Z` field as
     /// a `Float32Array` the worker transfers.
     ///
@@ -1169,6 +1324,46 @@ impl ReconResult {
     #[wasm_bindgen(getter)]
     pub fn objective(&self) -> Option<f64> {
         self.objective
+    }
+}
+
+/// `UNCERTAINTY` returned across the boundary.
+#[wasm_bindgen]
+pub struct UncertaintyResult {
+    sigma: Vec<f32>,
+    unconstrained: u32,
+    converged: bool,
+}
+
+#[wasm_bindgen]
+impl UncertaintyResult {
+    /// Per-voxel σ in g cm⁻³; `NaN` where the geometry does not constrain it.
+    #[wasm_bindgen(getter)]
+    pub fn sigma(&self) -> Vec<f32> {
+        self.sigma.clone()
+    }
+
+    /// Voxels no ray responds to, so a card can label them rather than draw a
+    /// bar the data do not support.
+    #[wasm_bindgen(getter)]
+    pub fn unconstrained(&self) -> u32 {
+        self.unconstrained
+    }
+
+    /// Whether the conjugate-gradient diagonal met its tolerance.
+    #[wasm_bindgen(getter)]
+    pub fn converged(&self) -> bool {
+        self.converged
+    }
+}
+
+impl From<UncertaintyOutcome> for UncertaintyResult {
+    fn from(outcome: UncertaintyOutcome) -> Self {
+        Self {
+            sigma: outcome.sigma,
+            unconstrained: outcome.unconstrained,
+            converged: outcome.converged,
+        }
     }
 }
 
@@ -1758,6 +1953,30 @@ mod tests {
         core.simulate("counts", "exp", seed, 3600.0)
             .expect("simulate");
         core
+    }
+
+    #[test]
+    fn uncertainty_returns_a_map_and_marks_the_voxels_no_ray_sees() {
+        let mut core = simulated(7);
+        let fit = core
+            .recon("counts", "a2-poisson-map", &BTreeMap::new(), 30)
+            .expect("recon");
+        let map = core
+            .uncertainty("counts", "a2-poisson-map")
+            .expect("uncertainty");
+        assert_eq!(map.sigma.len(), fit.density.len(), "one σ per voxel");
+        assert!(
+            map.sigma.iter().all(|sigma| sigma.is_nan() || *sigma > 0.0),
+            "a constrained voxel has a positive width, an unseen one is NaN"
+        );
+        let unseen = map.sigma.iter().filter(|sigma| sigma.is_nan()).count() as u32;
+        assert_eq!(unseen, map.unconstrained, "the NaN count is reported");
+        assert!(unseen < map.sigma.len() as u32, "some voxels are seen");
+        assert!(map.converged, "the test scene's diagonal must converge");
+
+        // Asking about a fit that never ran is a coded error, not a panic.
+        let fresh = simulated(7);
+        assert!(fresh.uncertainty("counts", "a2-poisson-map").is_err());
     }
 
     #[test]

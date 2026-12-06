@@ -15,6 +15,7 @@ export type TaskKind =
   | 'EXPECTED'
   | 'SIMULATE'
   | 'RECON'
+  | 'UNCERTAINTY'
   | 'SCAN'
   | 'LEE_CALIB'
   | 'MCMC'
@@ -60,6 +61,12 @@ export interface Payloads {
     params: Record<string, number>;
     iterations: number;
   };
+  /**
+   * The Laplace σ map for a fit that already ran. A task of its own because it
+   * costs a conjugate-gradient solve per voxel; the prior comes from the solver
+   * that produced the fit, so the two cannot disagree.
+   */
+  UNCERTAINTY: { countsKey: string; solver: SolverId };
   SCAN: { countsKey: string; scalesVoxels: number[]; profileNuisances: boolean };
   /**
    * The scan's own configuration plus a toy budget: the calibration has to run
@@ -90,6 +97,14 @@ export interface Results {
   EXPECTED: { lambda: ArrayBufferView };
   SIMULATE: { counts: Uint32Array };
   RECON: { density: ArrayBufferView; iterations: number; objective: number | null };
+  UNCERTAINTY: {
+    /** Per-voxel σ in g cm⁻³; `NaN` where no ray constrains the voxel. */
+    sigma: ArrayBufferView;
+    /** Voxels the geometry cannot see. */
+    unconstrained: number;
+    /** Whether the diagonal solve met its tolerance. */
+    converged: boolean;
+  };
   SCAN: {
     z: ArrayBufferView;
     alphaHat: ArrayBufferView;
@@ -175,7 +190,8 @@ export const PIPELINE_STAGES: ReadonlyArray<{ kind: TaskKind; detail: string }> 
   { kind: 'BUILD_SYSTEM', detail: 'DDA traversal → CSR path-length operator' },
   { kind: 'EXPECTED', detail: 'Opacity → E_min → integral flux → λ' },
   { kind: 'SIMULATE', detail: 'Checkpointed Poisson counts for any exposure' },
-  { kind: 'RECON', detail: 'A1–A5 density reconstruction with uncertainty' },
+  { kind: 'RECON', detail: 'A1–A5 density reconstruction' },
+  { kind: 'UNCERTAINTY', detail: 'Per-voxel Laplace σ for a finished fit' },
   { kind: 'SCAN', detail: 'Multi-scale template scan with nuisance profiling' },
   { kind: 'LEE_CALIB', detail: 'Look-elsewhere correction (MC + Euler characteristic)' },
   { kind: 'MCMC', detail: 'Parametric void posterior and Bayes factor' },
