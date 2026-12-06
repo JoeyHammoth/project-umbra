@@ -69,6 +69,12 @@ export interface DensityViewProps {
   sigmaUnconstrained?: number;
   /** Whether the σ solve met its tolerance, stated in the caption. */
   sigmaConverged?: boolean;
+  /** World origin of the grid's first cell, metres. */
+  gridOrigin?: [number, number];
+  /** Voxel size, metres. */
+  gridH?: number;
+  /** A7's fitted ellipse in world coordinates, metres. */
+  voidEllipse?: { x: number; y: number; rx: number; ry: number } | null;
 }
 
 /**
@@ -199,6 +205,9 @@ export function DensityView({
   sigma = null,
   sigmaUnconstrained = 0,
   sigmaConverged = true,
+  gridOrigin = [-1, -1],
+  gridH = 1,
+  voidEllipse = null,
 }: DensityViewProps) {
   const densityCanvas = useRef<HTMLCanvasElement | null>(null);
   const scanCanvas = useRef<HTMLCanvasElement | null>(null);
@@ -220,7 +229,23 @@ export function DensityView({
   useEffect(() => {
     if (!density || density.length === 0) return;
     draw(densityCanvas.current, paint(density, width, floor, ceiling), width);
-  }, [density, width, floor, ceiling]);
+    // The ellipse is the model's answer, not part of the field, so it is stroked
+    // over the painted pixels rather than blended into them. White is not in the
+    // density ramp, which is also how the browser check counts the overlay.
+    const canvas = densityCanvas.current;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context || !voidEllipse) return;
+    const px = (voidEllipse.x - gridOrigin[0]) / gridH - 0.5;
+    const py = (voidEllipse.y - gridOrigin[1]) / gridH - 0.5;
+    context.save();
+    context.setLineDash([3, 2]);
+    context.strokeStyle = '#ffffff';
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.ellipse(px, py, voidEllipse.rx / gridH, voidEllipse.ry / gridH, 0, 0, Math.PI * 2);
+    context.stroke();
+    context.restore();
+  }, [density, width, floor, ceiling, voidEllipse, gridOrigin, gridH]);
 
   useEffect(() => {
     if (!z || z.length === 0) return;
@@ -307,9 +332,12 @@ export function DensityView({
             />
           </label>
         </div>
-        <figcaption>
-          {summary}
-          {hover ? (
+                  <figcaption>
+            {summary}
+            {voidEllipse
+              ? ` White dashed ellipse: A7's fitted void, centre (${voidEllipse.x.toFixed(2)}, ${voidEllipse.y.toFixed(2)}) m, semi-axes ${voidEllipse.rx.toFixed(2)} × ${voidEllipse.ry.toFixed(2)} m.`
+              : ''}
+            {hover ? (
             <span className="density-readout">
               {' '}
               · voxel ({hover.x}, {hover.y}) ρ = {hover.density.toFixed(3)} g cm⁻³

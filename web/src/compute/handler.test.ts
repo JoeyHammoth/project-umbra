@@ -106,6 +106,8 @@ class FakeCore implements ComputeCore {
       tau: 3.0,
       acceptance: 0.3,
       converged: true,
+      logEvidence: -12.5,
+      logBayesFactor: 4.5,
     };
   }
 
@@ -310,6 +312,12 @@ test('mcmc flattens the prior into arrays and transfers the posterior samples', 
   assert.equal(result.samples, core.mcmcSamples, 'samples are handed over, not copied');
   assert.equal(transfer?.[0], result.samples.buffer, 'the transfer list names that buffer');
   assert.equal(result.rHat, 1.0);
+  const withEvidence = result as unknown as {
+    logEvidence: number | null;
+    logBayesFactor: number | null;
+  };
+  assert.equal(withEvidence.logEvidence, -12.5);
+  assert.equal(withEvidence.logBayesFactor, 4.5);
   assert.deepEqual(core.calls, ['mcmc counts-key 6 6 20 100']);
 });
 

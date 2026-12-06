@@ -170,8 +170,14 @@ export interface Results {
     acceptance: number;
     /** False means `centre`/`semi` are `NaN` and no summary exists. */
     converged: boolean;
-    /** Nested-sampling evidence; null until the nested task is wired. */
+    /** Nested-sampling `ln Z` over the same prior and likelihood. */
     logEvidence: number | null;
+    /**
+     * `ln BF` against no void. A different question from the scan's `Z`: it
+     * compares two models' predictive performance, not the probability of the
+     * data under one of them.
+     */
+    logBayesFactor: number | null;
   };
   DESIGN: { utility: ArrayBufferView; greedyOrder: number[] };
   PSF: { psf: ArrayBufferView; coverage: ArrayBufferView };

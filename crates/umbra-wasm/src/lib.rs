@@ -177,6 +177,10 @@ pub struct McmcOutcome {
     pub tau: f32,
     /// Fraction of stretch proposals accepted.
     pub acceptance: f32,
+    /// Nested-sampling `ln Z` over the same prior and likelihood.
+    pub log_evidence: Option<f32>,
+    /// `ln BF` against the no-void model; `None` if the null is degenerate.
+    pub log_bayes_factor: Option<f32>,
 }
 
 /// Result of `SCAN`, matching `Results.SCAN` in the client.
@@ -1040,8 +1044,11 @@ impl Core {
             walkers += 1;
         }
         let steps = steps.max(50);
+        // Borrowed rather than moved: the same closure is integrated below, and
+        // `&F` implements `Fn` for a closure `F`.
+        let posterior = &log_posterior;
         let ensemble = umbra_infer::sampler::sample_with(
-            log_posterior,
+            posterior,
             umbra_infer::sampler::Config {
                 walkers: walkers as usize,
                 steps: steps as usize,
@@ -1053,6 +1060,43 @@ impl Core {
         let summary = ensemble.summary_map(map);
         let centre = summary.clone().map(|summary| summary.centre);
         let semi = summary.clone().map(|summary| summary.semi);
+
+        // Evidence over the same cube and the same likelihood. At 32 rays this
+        // is tens of milliseconds, so it belongs in the task rather than behind
+        // a second button — and a separate task would still be a synchronous
+        // call that could not report progress while it ran.
+        let mut null_log = 0.0f64;
+        for (index, ray) in system.rays.iter().enumerate() {
+            let (lambda, _) = umbra_forward::expected::ray_lambda(
+                ray,
+                bulk.opacity[index],
+                flux,
+                fidelity,
+                exposure,
+                &params,
+            );
+            if lambda <= 0.0 || !lambda.is_finite() {
+                null_log = f64::NEG_INFINITY;
+                break;
+            }
+            null_log += f64::from(counts[index]) * f64::from(lambda).ln() - f64::from(lambda);
+        }
+        let evidence = umbra_infer::nested::nested(
+            |unit: &[f64]| {
+                let mut point = [0.0f64; umbra_infer::sampler::DIMENSIONS];
+                point.copy_from_slice(unit);
+                log_posterior(&point)
+            },
+            umbra_infer::sampler::DIMENSIONS,
+            64,
+            11,
+            4000,
+        );
+        let log_bayes_factor = if null_log.is_finite() {
+            Some((evidence.log_z - null_log) as f32)
+        } else {
+            None
+        };
         // Thin before crossing the boundary: a card draws quantiles, and 2000
         // samples give those to well under a pixel.
         let stride = (ensemble.samples.len() / 2000).max(1);
@@ -1072,6 +1116,8 @@ impl Core {
             r_hat: ensemble.r_hat as f32,
             tau: ensemble.tau as f32,
             acceptance: ensemble.acceptance() as f32,
+            log_evidence: Some(evidence.log_z as f32),
+            log_bayes_factor,
         })
     }
 
@@ -1646,6 +1692,8 @@ pub struct McmcResult {
     tau: f32,
     acceptance: f32,
     converged: bool,
+    log_evidence: Option<f32>,
+    log_bayes_factor: Option<f32>,
 }
 
 #[wasm_bindgen]
@@ -1687,6 +1735,18 @@ impl McmcResult {
     pub fn converged(&self) -> bool {
         self.converged
     }
+
+    /// Nested-sampling `ln Z` over the same prior and likelihood.
+    #[wasm_bindgen(getter, js_name = logEvidence)]
+    pub fn log_evidence(&self) -> Option<f32> {
+        self.log_evidence
+    }
+
+    /// `ln BF` against no void — a different question from A6's `Z`.
+    #[wasm_bindgen(getter, js_name = logBayesFactor)]
+    pub fn log_bayes_factor(&self) -> Option<f32> {
+        self.log_bayes_factor
+    }
 }
 
 impl From<McmcOutcome> for McmcResult {
@@ -1708,6 +1768,8 @@ impl From<McmcOutcome> for McmcResult {
             tau: outcome.tau,
             acceptance: outcome.acceptance,
             converged: outcome.converged,
+            log_evidence: outcome.log_evidence,
+            log_bayes_factor: outcome.log_bayes_factor,
         }
     }
 }
@@ -2345,6 +2407,14 @@ mod tests {
         // them, and the test for that lives in `McmcResult`'s conversion.
         assert!(outcome.centre.is_none() || outcome.centre.is_some_and(|c| c.len() == 3));
         assert!(outcome.semi.is_none() || outcome.semi.is_some_and(|s| s.len() == 3));
+        assert!(
+            outcome.log_evidence.is_some_and(|z| z.is_finite()),
+            "the evidence must be a finite number"
+        );
+        assert!(
+            outcome.log_bayes_factor.is_some_and(|b| b.is_finite()),
+            "the Bayes factor must be finite when the null is not degenerate"
+        );
         // Every sample's semi-axes must stay inside the prior box the caller set.
         for sample in outcome.samples.chunks(9) {
             assert!((0.2..=2.0).contains(&sample[3]), "semi x {}", sample[3]);
