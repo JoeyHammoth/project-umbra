@@ -212,7 +212,7 @@ jobs:
         run: cargo bench -p umbra-stats --bench lee
 
       - name: Upload report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lee-calibration-${{ github.event.inputs.lee_dim || '2' }}d
           path: ${{ github.workspace }}/target/lee-calibration/report.md
@@ -367,7 +367,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sbc-calibration-shard-${{ matrix.shard }}
           path: ${{ github.workspace }}/target/sbc/shard-${{ matrix.shard }}.md
