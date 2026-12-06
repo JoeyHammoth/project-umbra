@@ -144,6 +144,17 @@ between zero and `1e-6`; the rest return the identical field on every replicate.
 The solver pins them, a bootstrap cannot measure a spread its pipeline does not
 produce, and the count is reported rather than hidden in a rate.
 
+**Re-centring does not rescue it, and that is now measured.** If the miss were an
+offset an interval could be moved onto, putting the same `±σ` width on the refit
+*mean* would cover. It does not: 30 datasets × 200 replicates
+([`docs/calibration/bootstrap-a2-2d-recentred.md`](calibration/bootstrap-a2-2d-recentred.md),
+8.9 ms/refit, 53.6 s) give **7.6%** [7.3, 7.9] for the re-centred bars against
+**7.5%** [7.2, 7.8] for the bars about the estimate. The refits inherit the
+estimate's offset — the prior shrinks every replicate the same way — so the bias
+is invisible to a bootstrap of the same pipeline, and no interval arithmetic can
+repair it. That settles which half to attack: the posterior, which is A7's
+sampler's job and the harness's next subject.
+
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.
 
