@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DensityView } from './DensityView';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
+
+// three.js is a lazily imported chunk: it is only needed once the event sample
+// exists, and the landing route's payload budget should not pay for it.
+const Rain3D = lazy(() => import('./Rain3D'));
 import { TaskFailure, contentKey } from './compute/bus';
 import { createBrowserCompute } from './compute/compute';
 import type { BrowserCompute, CacheKind } from './compute/compute';
@@ -226,9 +230,35 @@ export function App() {
   // detector rebuilds the operator and leaves the flux table alone.
   const [scene, setScene] = useState(shared?.scene ?? sceneJson);
   const grid = useMemo(
-    () => (JSON.parse(scene) as { grid: { origin_m: [number, number]; h_m: number } }).grid,
+    () =>
+      (
+        JSON.parse(scene) as {
+          grid: { origin_m: [number, number]; h_m: number; n?: [number, number] };
+        }
+      ).grid,
     [scene],
   );
+  // Both rain views describe the same slice: the scene's own grid, not a
+  // renderer's idea of where the voxels are.
+  const rainGeometry = useMemo(
+    () => ({
+      width: grid.n?.[0] ?? 1,
+      height: grid.n?.[1] ?? 1,
+      origin: grid.origin_m,
+      h: grid.h_m,
+    }),
+    [grid],
+  );
+  // Whether this browser can draw the tracks as geometry. Probed once, because
+  // a context is expensive to create and the answer does not change.
+  const webgl = useMemo(() => {
+    if (typeof document === 'undefined') return false;
+    try {
+      return Boolean(document.createElement('canvas').getContext('webgl2'));
+    } catch {
+      return false;
+    }
+  }, []);
   const started = useRef<Promise<BrowserCompute> | null>(null);
   // Chains run one at a time. The pool schedules any task on any free worker,
   // so two chains building the same keys at once would answer the second from
@@ -603,19 +633,41 @@ export function App() {
             ) : null}
           </p>
         ) : null}
-        <RainView
-          tracks={shown?.rain.tracks ?? null}
-          stride={shown?.rain.stride ?? 9}
-          generated={shown?.rain.generated ?? 0}
-          survivors={shown?.rain.survivors ?? 0}
-          ms={shown?.rain.ms ?? 0}
-          geometry={{
-            width: shown?.grid ?? 1,
-            height: Math.max(1, Math.ceil((shown?.cols ?? 1) / (shown?.grid ?? 1))),
-            origin: grid.origin_m,
-            h: grid.h_m,
-          }}
-        />
+        {/* The tracks are geometry when the browser can draw it, and pixels when
+            it cannot: the 2D panel is also the Suspense fallback while the chunk
+            loads, so the sample is never missing from the page. */}
+        {shown?.rain.tracks && shown.rain.tracks.length > 0 && webgl ? (
+          <Suspense
+            fallback={
+              <RainView
+                tracks={shown.rain.tracks}
+                stride={shown.rain.stride}
+                generated={shown.rain.generated}
+                survivors={shown.rain.survivors}
+                ms={shown.rain.ms}
+                geometry={rainGeometry}
+              />
+            }
+          >
+            <Rain3D
+              tracks={shown.rain.tracks}
+              stride={shown.rain.stride}
+              geometry={rainGeometry}
+              generated={shown.rain.generated}
+              survivors={shown.rain.survivors}
+              ms={shown.rain.ms}
+            />
+          </Suspense>
+        ) : (
+          <RainView
+            tracks={shown?.rain.tracks ?? null}
+            stride={shown?.rain.stride ?? 9}
+            generated={shown?.rain.generated ?? 0}
+            survivors={shown?.rain.survivors ?? 0}
+            ms={shown?.rain.ms ?? 0}
+            geometry={rainGeometry}
+          />
+        )}
         {shown ? (
           <p
             className="detail"

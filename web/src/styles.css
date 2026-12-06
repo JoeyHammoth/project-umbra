@@ -430,3 +430,16 @@ code {
     scroll-behavior: auto !important;
   }
 }
+
+/* The 3D rain fills the figure and keeps the 2:1 shape the renderer sizes for. */
+.rain3d {
+  width: 100%;
+}
+
+.rain3d canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 1;
+  border-radius: 4px;
+}

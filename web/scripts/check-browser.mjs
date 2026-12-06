@@ -213,6 +213,9 @@ async function main() {
     [
       '--headless=new',
       '--disable-gpu',
+      // Software WebGL, so the 3D rain renderer is exercised rather than skipped
+      // by the capability probe. Chrome refuses to fall back without this.
+      '--enable-unsafe-swiftshader',
       '--no-first-run',
       '--no-default-browser-check',
       '--enable-logging=stderr',
@@ -554,12 +557,36 @@ async function main() {
     }
 
     // A12's rain is the only stage whose result is individuals rather than a
-    // field. A canvas that exists but never painted passes every other check, so
-    // the pixels are read back: the sampler ran, and the tracks reached it.
-    // The reveal is an animation, so wait for it to finish before reading the
-    // pixels: a half-drawn rain is not a failure, and asserting on one would be.
+    // field, and it has two renderers: geometry in WebGL when the browser has a
+    // context, pixels in 2D when it does not. A panel that exists and never drew
+    // passes every other check, so each branch proves the sample reached it.
+    // The reveal is an animation, so the check waits for it to finish rather
+    // than asserting on a half-drawn frame.
     const rain = await client.send('Runtime.evaluate', {
       expression: `(async () => {
+        const host = document.querySelector('[data-testid="rain3d"]');
+        if (host) {
+          for (let attempt = 0; attempt < 150; attempt += 1) {
+            if (host.dataset.complete === 'true') break;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          const canvas = host.querySelector('canvas');
+          const context = canvas?.getContext('webgl2');
+          return {
+            kind: 'webgl',
+            found: true,
+            drawn: Number(host.dataset.drawn),
+            survivors: Number(host.dataset.survivors),
+            complete: host.dataset.complete === 'true',
+            frameMs: host.dataset.frameMs === '' ? null : Number(host.dataset.frameMs),
+            frames: Number(host.dataset.frames),
+            intervalMs:
+              host.dataset.intervalMs === '' ? null : Number(host.dataset.intervalMs),
+            renderer: host.dataset.renderer,
+            width: canvas?.width ?? 0,
+            loss: context ? context.isContextLost() : true,
+          };
+        }
         const canvas = document.querySelector('canvas[data-testid="rain"]');
         if (!canvas) return { found: false };
         for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -573,6 +600,7 @@ async function main() {
         let lit = 0;
         for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
         return {
+          kind: 'canvas2d',
           found: true,
           width: canvas.width,
           height: canvas.height,
@@ -589,28 +617,53 @@ async function main() {
     });
     const drew = rain.result?.result?.value;
     if (!drew?.found) {
-      throw new Error('the page has no rain canvas\n' + diagnostics(client, logLines));
-    }
-    if (drew.width !== 32 || drew.height !== 32) {
-      throw new Error(
-        `the rain canvas is ${drew.width} x ${drew.height}, not the 32 x 32 grid`,
-      );
+      throw new Error('the page has no rain view\n' + diagnostics(client, logLines));
     }
     if (!(drew.survivors > 0)) {
       throw new Error(`the muon sample produced ${String(drew.survivors)} survivors`);
     }
-    if (!(drew.lit > 0)) {
-      throw new Error('the rain canvas never painted a track');
-    }
     if (!drew.complete) {
       throw new Error('the rain never finished its reveal');
     }
-    // The renderer's own per-frame cost, against the 60 fps frame it is meant to
-    // fit in. This is a measurement of this machine's paint, not a device's fps.
-    if (!(drew.frameMs > 0 && drew.frameMs < 16.7)) {
-      throw new Error(
-        `the rain painted a frame in ${String(drew.frameMs)} ms (budget 16.7)`,
-      );
+    if (!(drew.frameMs > 0)) {
+      throw new Error(`the rain reports no frame cost: ${String(drew.frameMs)}`);
+    }
+    if (drew.kind === 'webgl') {
+      if (!(drew.width >= 320)) {
+        throw new Error(`the WebGL rain canvas is ${drew.width} px wide`);
+      }
+      if (drew.loss) {
+        throw new Error('the WebGL context was lost before the reveal finished');
+      }
+      if (!(drew.drawn > 100)) {
+        throw new Error(`the 3D view drew ${String(drew.drawn)} of ${drew.survivors} tracks`);
+      }
+      // One draw call is the point: the paint must fit in a 60 fps frame even
+      // on a software rasteriser, which is what the harness runs.
+      if (!(drew.frames >= 2 && drew.frameMs < 16.7)) {
+        throw new Error(
+          `the 3D view painted a frame in ${String(drew.frameMs)} ms over ${String(
+            drew.frames,
+          )} frames (budget 16.7)`,
+        );
+      }
+      if (drew.intervalMs !== null && !(drew.intervalMs > 0)) {
+        throw new Error(`the 3D view reports a ${String(drew.intervalMs)} ms cadence`);
+      }
+    } else {
+      if (drew.width !== 32 || drew.height !== 32) {
+        throw new Error(
+          `the rain canvas is ${drew.width} x ${drew.height}, not the 32 x 32 grid`,
+        );
+      }
+      if (!(drew.lit > 0)) {
+        throw new Error('the rain canvas never painted a track');
+      }
+      if (!(drew.frameMs < 16.7)) {
+        throw new Error(
+          `the rain painted a frame in ${String(drew.frameMs)} ms (budget 16.7)`,
+        );
+      }
     }
 
     // The look-elsewhere stage is what turns a local Z into a statement about
@@ -979,7 +1032,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px, ${String(drew.frameMs)} ms/frame over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
