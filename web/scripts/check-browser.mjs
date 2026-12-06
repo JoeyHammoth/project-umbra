@@ -213,6 +213,9 @@ async function main() {
     [
       '--headless=new',
       '--disable-gpu',
+      // Software WebGL, so the 3D rain renderer is exercised rather than skipped
+      // by the capability probe. Chrome refuses to fall back without this.
+      '--enable-unsafe-swiftshader',
       '--no-first-run',
       '--no-default-browser-check',
       '--enable-logging=stderr',
@@ -434,6 +437,91 @@ async function main() {
       );
     }
 
+    // The empirical σ map is a second question about the same fit. The button
+    // must produce it, and the page must report a disagreement with the Laplace
+    // map rather than printing the same numbers twice: the two maps are computed
+    // by different machinery, so a landing page that shows one twice is a
+    // result that never crossed the boundary.
+    // A real mouse event rather than `element.click()`: React listens on the
+    // root container, and a dispatched DOM click is not the same input path a
+    // reader takes. The rectangle is read first so the press lands on the
+    // button whatever the page's scroll position is.
+    const buttonAt = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const button = document.querySelector('[data-testid="bootstrap-measure"]');
+        if (!button) return null;
+        button.scrollIntoView({ block: 'center' });
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      })()`,
+      returnByValue: true,
+    });
+    const box = buttonAt.result?.result?.value;
+    if (!box) {
+      throw new Error(
+        'the page has no bootstrap button\n' + diagnostics(client, logLines),
+      );
+    }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await client.send('Input.dispatchMouseEvent', {
+        type,
+        x: box.x,
+        y: box.y,
+        button: 'left',
+        clickCount: 1,
+      });
+    }
+
+    const bootstrapped = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const node = document.querySelector('[data-testid="bootstrap"]');
+          if (node && node.dataset.replicates === '16') {
+            return {
+              found: true,
+              replicates: Number(node.dataset.replicates),
+              ratio: Number(node.dataset.worstRatio),
+              text: node.textContent ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const node = document.querySelector('[data-testid="bootstrap"]');
+        return {
+          found: false,
+          reason: 'never measured',
+          replicates: node?.dataset.replicates ?? null,
+          button: Boolean(document.querySelector('[data-testid="bootstrap-measure"]')),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const bootstrapDrawn = bootstrapped.result?.result?.value;
+    if (!bootstrapDrawn?.found) {
+      throw new Error(
+        `the bootstrap never arrived (${bootstrapDrawn?.reason ?? 'no result'}; ` +
+          `replicates=${String(bootstrapDrawn?.replicates)}, ` +
+          `button still present=${String(bootstrapDrawn?.button)}, status: ${String(
+            bootstrapDrawn?.status,
+          ).slice(0, 300)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (bootstrapDrawn.replicates !== 16) {
+      throw new Error(`the page reports ${bootstrapDrawn.replicates} replicates, not 16`);
+    }
+    if (!(bootstrapDrawn.ratio > 1 && Number.isFinite(bootstrapDrawn.ratio))) {
+      throw new Error(
+        `the bootstrap disagrees with Laplace by ${String(bootstrapDrawn.ratio)}×: ` +
+          'a ratio at or below one means the same map was reported twice',
+      );
+    }
+    if (!bootstrapDrawn.text.includes('empirical')) {
+      throw new Error(`the bootstrap card does not say what it measured: ${bootstrapDrawn.text.slice(0, 160)}`);
+    }
+
     // The scan's field is a second canvas, and it is only a picture if `Z`
     // reached a pixel. Comparing it with the density canvas proves the two hold
     // different data: a fallback that painted rho twice would pass a brightness
@@ -469,12 +557,36 @@ async function main() {
     }
 
     // A12's rain is the only stage whose result is individuals rather than a
-    // field. A canvas that exists but never painted passes every other check, so
-    // the pixels are read back: the sampler ran, and the tracks reached it.
-    // The reveal is an animation, so wait for it to finish before reading the
-    // pixels: a half-drawn rain is not a failure, and asserting on one would be.
+    // field, and it has two renderers: geometry in WebGL when the browser has a
+    // context, pixels in 2D when it does not. A panel that exists and never drew
+    // passes every other check, so each branch proves the sample reached it.
+    // The reveal is an animation, so the check waits for it to finish rather
+    // than asserting on a half-drawn frame.
     const rain = await client.send('Runtime.evaluate', {
       expression: `(async () => {
+        const host = document.querySelector('[data-testid="rain3d"]');
+        if (host) {
+          for (let attempt = 0; attempt < 150; attempt += 1) {
+            if (host.dataset.complete === 'true') break;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          const canvas = host.querySelector('canvas');
+          const context = canvas?.getContext('webgl2');
+          return {
+            kind: 'webgl',
+            found: true,
+            drawn: Number(host.dataset.drawn),
+            survivors: Number(host.dataset.survivors),
+            complete: host.dataset.complete === 'true',
+            frameMs: host.dataset.frameMs === '' ? null : Number(host.dataset.frameMs),
+            frames: Number(host.dataset.frames),
+            intervalMs:
+              host.dataset.intervalMs === '' ? null : Number(host.dataset.intervalMs),
+            renderer: host.dataset.renderer,
+            width: canvas?.width ?? 0,
+            loss: context ? context.isContextLost() : true,
+          };
+        }
         const canvas = document.querySelector('canvas[data-testid="rain"]');
         if (!canvas) return { found: false };
         for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -488,6 +600,7 @@ async function main() {
         let lit = 0;
         for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
         return {
+          kind: 'canvas2d',
           found: true,
           width: canvas.width,
           height: canvas.height,
@@ -504,28 +617,53 @@ async function main() {
     });
     const drew = rain.result?.result?.value;
     if (!drew?.found) {
-      throw new Error('the page has no rain canvas\n' + diagnostics(client, logLines));
-    }
-    if (drew.width !== 32 || drew.height !== 32) {
-      throw new Error(
-        `the rain canvas is ${drew.width} x ${drew.height}, not the 32 x 32 grid`,
-      );
+      throw new Error('the page has no rain view\n' + diagnostics(client, logLines));
     }
     if (!(drew.survivors > 0)) {
       throw new Error(`the muon sample produced ${String(drew.survivors)} survivors`);
     }
-    if (!(drew.lit > 0)) {
-      throw new Error('the rain canvas never painted a track');
-    }
     if (!drew.complete) {
       throw new Error('the rain never finished its reveal');
     }
-    // The renderer's own per-frame cost, against the 60 fps frame it is meant to
-    // fit in. This is a measurement of this machine's paint, not a device's fps.
-    if (!(drew.frameMs > 0 && drew.frameMs < 16.7)) {
-      throw new Error(
-        `the rain painted a frame in ${String(drew.frameMs)} ms (budget 16.7)`,
-      );
+    if (!(drew.frameMs > 0)) {
+      throw new Error(`the rain reports no frame cost: ${String(drew.frameMs)}`);
+    }
+    if (drew.kind === 'webgl') {
+      if (!(drew.width >= 320)) {
+        throw new Error(`the WebGL rain canvas is ${drew.width} px wide`);
+      }
+      if (drew.loss) {
+        throw new Error('the WebGL context was lost before the reveal finished');
+      }
+      if (!(drew.drawn > 100)) {
+        throw new Error(`the 3D view drew ${String(drew.drawn)} of ${drew.survivors} tracks`);
+      }
+      // One draw call is the point: the paint must fit in a 60 fps frame even
+      // on a software rasteriser, which is what the harness runs.
+      if (!(drew.frames >= 2 && drew.frameMs < 16.7)) {
+        throw new Error(
+          `the 3D view painted a frame in ${String(drew.frameMs)} ms over ${String(
+            drew.frames,
+          )} frames (budget 16.7)`,
+        );
+      }
+      if (drew.intervalMs !== null && !(drew.intervalMs > 0)) {
+        throw new Error(`the 3D view reports a ${String(drew.intervalMs)} ms cadence`);
+      }
+    } else {
+      if (drew.width !== 32 || drew.height !== 32) {
+        throw new Error(
+          `the rain canvas is ${drew.width} x ${drew.height}, not the 32 x 32 grid`,
+        );
+      }
+      if (!(drew.lit > 0)) {
+        throw new Error('the rain canvas never painted a track');
+      }
+      if (!(drew.frameMs < 16.7)) {
+        throw new Error(
+          `the rain painted a frame in ${String(drew.frameMs)} ms (budget 16.7)`,
+        );
+      }
     }
 
     // The look-elsewhere stage is what turns a local Z into a statement about
@@ -793,8 +931,108 @@ async function main() {
       throw new Error(`the detector move was not announced: ${shifted.announced}`);
     }
 
+    // A shared URL is the whole state. The fragment is read and then the page is
+    // reloaded from it: a codec that round-trips in memory but never reaches the
+    // address bar would pass a hash check and fail here.
+    await client.send('Network.enable');
+    // The fragment is written from an effect, so give the move one frame to
+    // reach the address bar before reading it back.
+    await sleep(500);
+    const shared = await client.send('Runtime.evaluate', {
+      expression: 'location.hash',
+      returnByValue: true,
+    });
+    const hash = shared.result?.result?.value ?? '';
+    if (!hash.startsWith('#s=')) {
+      throw new Error(`the page does not write a share fragment: ${JSON.stringify(hash)}`);
+    }
+    const carried = JSON.parse(Buffer.from(hash.slice(3), 'base64url').toString('utf8'));
+    const carriedX = Number(
+      /"p":\s*\[\s*(-?[\d.]+)/.exec(String(carried.scene))?.[1] ?? Number.NaN,
+    );
+    if (Math.abs(carriedX - shifted.x) > 1e-6) {
+      throw new Error(
+        `the share fragment carries the detector at ${String(carriedX)}, not ${shifted.x}`,
+      );
+    }
+    await client.send('Page.reload', { ignoreCache: false });
+    await sleep(1500);
+    const restored = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const canvas = document.querySelector('[data-testid="observatory-scene"]');
+          if (canvas && Number(canvas.dataset.detectorX) === ${shifted.x}) {
+            return { found: true, x: Number(canvas.dataset.detectorX) };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const canvas = document.querySelector('[data-testid="observatory-scene"]');
+        return { found: false, x: canvas ? Number(canvas.dataset.detectorX) : null };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const sharedState = restored.result?.result?.value;
+    if (!sharedState?.found) {
+      throw new Error(
+        `reloading the shared URL left the detector at ${String(sharedState?.x)}, ` +
+          `not ${shifted.x}\n` +
+          diagnostics(client, logLines),
+      );
+    }
+
+    // Offline after a first visit: the shell, the module graph and the wasm core
+    // are cached by the service worker, so the same URL still assembles the
+    // operator. The status only reads "Assembled" when the pipeline ran, which
+    // is the part a cached document alone cannot fake.
+    await client.send('Network.emulateNetworkConditions', {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    });
+    await client.send('Page.reload', { ignoreCache: false });
+    await sleep(1500);
+    const offline = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const status = document.querySelector('[data-testid="build-status"]');
+          const heading = document.querySelector('h1');
+          if (heading && status && status.textContent.startsWith('Assembled')) {
+            return {
+              found: true,
+              controlled: Boolean(navigator.serviceWorker?.controller),
+              status: status.textContent,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          controlled: Boolean(navigator.serviceWorker?.controller),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    await client.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    const offlineLoad = offline.result?.result?.value;
+    if (!offlineLoad?.found) {
+      throw new Error(
+        `the app did not load offline (controlled=${String(offlineLoad?.controlled)}, ` +
+          `status: ${String(offlineLoad?.status).slice(0, 200)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+
     client.close();
-    return `${text} [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.drawn} tracks drawn, ${drew.survivors} survivors, ${drew.lit} px, ${String(drew.frameMs)} ms/frame over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

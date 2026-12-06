@@ -15,7 +15,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast |
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | pose oracle, greedy plan and worst-case rule; 500 candidates in 0.80 s |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, inverse-iteration modes, coverage roses | `umbra-vis` | all five views implemented and tested; PSF < 50 ms/voxel |
-| A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; the recorded campaign says the bars are too narrow (see §A11) |
+| A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; both maps cross the wasm boundary (`UNCERTAINTY` with `replicates`), and the page reports their disagreement; the recorded campaign says the bars are too narrow (see §A11) |
 | A12 | Event-level muon Monte Carlo | `umbra-physics` | `event_mc` implemented: cut-flux-weighted cell choice, energy drawn from `Φ(>E)`, survival against `E_min(X)`; 10⁶ events match λ at χ² 23.1/14 (p = 0.059); 65 536 events in 93 ms |
 | A13 ★ | Amortised SBI (NPE) via ONNX, validated with SBC/TARP | offline + `umbra-infer` | not started (stretch) |
 

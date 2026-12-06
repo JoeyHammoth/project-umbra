@@ -128,6 +128,17 @@ export interface SubmitOptions {
   transfer?: Transferable[];
   /** Called for each `progress` event. */
   onProgress?: (frac: number, snapshot?: ArrayBufferView) => void;
+  /**
+   * Skip the cache lookup, but still write the result to it.
+   *
+   * A worker's state is not in the cache. `RECON` leaves its fit in the worker
+   * that ran it, `SIMULATE` leaves the counts, and every task after them reads
+   * that state; a page that answers the chain from IndexedDB therefore starts a
+   * worker that has data but no operator, counts or fit, and the first
+   * stateful task fails with `unknown_fit` or `unknown_counts`. The first chain
+   * after a load rebuilds that state; slider moves then use the cache as usual.
+   */
+  fresh?: boolean;
 }
 
 /** Options for the bus itself. */
@@ -298,9 +309,11 @@ export class ComputeBus {
     if (this.closed) throw new TaskCancelled(request.id);
     if (options.signal?.aborted) throw new TaskCancelled(request.id);
 
-    const cached = await this.cache.get(request.key);
-    if (cached) {
-      return cached.result as ResultOf<K>;
+    if (!options.fresh) {
+      const cached = await this.cache.get(request.key);
+      if (cached) {
+        return cached.result as ResultOf<K>;
+      }
     }
 
     return new Promise<ResultOf<K>>((resolve, reject) => {

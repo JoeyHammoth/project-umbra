@@ -28,8 +28,11 @@ use umbra_recon::{
     tv_curvature, A1Config, A2Config, Control, PoissonMap, Problem, ResultCard, Solver, SolverKind,
     Start, TransmissionEm,
 };
-use umbra_stats::laplace::{LaplaceConfig, Uncertainty};
-use umbra_stats::{lee_calibrate_with, scan_with_map, LeeConfig, ScanConfig, ScanProblem};
+use umbra_stats::laplace::{LaplaceConfig, PoissonProblem, Uncertainty};
+use umbra_stats::{
+    bootstrap_sigma, lee_calibrate_with, scan_with_map, worst_ratio, LeeConfig, ScanConfig,
+    ScanProblem,
+};
 use wasm_bindgen::prelude::*;
 
 /// Version of the compute-core API contract.
@@ -52,6 +55,28 @@ const TASK_SIMULATE: u32 = 3;
 /// request would hold a thread and starve the pool. Ten thousand steps is far
 /// past any interactive budget and still bounded.
 const MAX_RECON_ITERATIONS: u32 = 10_000;
+
+/// The largest bootstrap a single `UNCERTAINTY` will run.
+///
+/// Each replicate is a full solver run, so the cost is linear in this number and
+/// a worker cannot be interrupted mid-task. Two hundred is past what a card can
+/// afford interactively and still bounded; the campaign that decides coverage
+/// runs thousands in `umbra bootstrap`, not here.
+const MAX_BOOTSTRAP_REPLICATES: u32 = 200;
+
+/// A seed for a counts key, so the same question gets the same replicates.
+///
+/// Deterministic rather than random: a bootstrap that changed its answer when
+/// the page re-ran would look like a second measurement of the same data, and
+/// the content key already names everything the draws depend on.
+fn seed_from_key(key: &str) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash ^ 0xB007_5717
+}
 
 /// The largest template bank a single `SCAN` will run.
 ///
@@ -158,6 +183,41 @@ pub struct UncertaintyOutcome {
     pub unconstrained: u32,
     /// Whether the conjugate-gradient diagonal met its tolerance everywhere.
     pub converged: bool,
+    /// The empirical map, present only when the caller paid for replicates.
+    pub bootstrap: Option<BootstrapMap>,
+}
+
+/// `UNCERTAINTY`'s empirical answer, beside the Laplace map.
+///
+/// The Laplace map is the curvature of the likelihood at the fit; this one is
+/// the spread of refits after re-drawing the counts from the fit's own `λ̂`. The
+/// two are reported together because the places they disagree are the places a
+/// Gaussian bar should not be trusted, which is the substantive result A11
+/// records (`docs/calibration/bootstrap-a2-2d.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BootstrapMap {
+    /// Standard deviation of the refits about their own mean, per voxel.
+    pub sigma: Vec<f32>,
+    /// 16th percentile of the refits, per voxel.
+    pub lower: Vec<f32>,
+    /// 84th percentile of the refits, per voxel.
+    pub upper: Vec<f32>,
+    /// Replicates that produced a refit of the right shape.
+    pub replicates: u32,
+    /// Cost of one replicate, or `-1.0` where the browser build has no clock.
+    pub ms_per_replicate: f64,
+    /// Mean absolute bias of the refits about the estimate, over all voxels.
+    pub bias: f32,
+    /// Largest relative disagreement with the Laplace map, or NaN if none.
+    pub worst_ratio: f32,
+}
+
+/// The fit a `RECON` produced, kept so `UNCERTAINTY` can be asked about the
+/// field that was shown and can refit with the budget that produced it.
+struct StoredFit {
+    density: Vec<f32>,
+    /// Steps the solver actually took.
+    iterations: u32,
 }
 
 /// Result of `MCMC`, matching `Results.MCMC` in the client.
@@ -316,7 +376,7 @@ pub struct Core {
     counts: HashMap<String, StoredCounts>,
     /// The density each `RECON` produced, so `UNCERTAINTY` can be asked about
     /// the fit that was shown rather than about a field the caller re-sends.
-    fits: HashMap<String, Vec<f32>>,
+    fits: HashMap<String, StoredFit>,
     /// The flux table is ~megabytes of interpolation data; build it once.
     flux: Option<FluxTable>,
 }
@@ -707,8 +767,13 @@ impl Core {
         // Everything the error bars need is already here; storing the field
         // makes `UNCERTAINTY` a question about the fit that was shown, not about
         // a second copy the caller could have altered.
-        self.fits
-            .insert(counts_key.to_string(), outcome.density.clone());
+        self.fits.insert(
+            counts_key.to_string(),
+            StoredFit {
+                density: outcome.density.clone(),
+                iterations: outcome.iterations,
+            },
+        );
         Ok(outcome)
     }
 
@@ -727,13 +792,47 @@ impl Core {
         &self,
         counts_key: &str,
         solver: &str,
+        replicates: u32,
     ) -> Result<UncertaintyOutcome, CoreError> {
-        let density = self.fits.get(counts_key).ok_or_else(|| {
-            CoreError::new(
-                "unknown_fit",
-                format!("no reconstruction for `{counts_key}`: run RECON first"),
-            )
-        })?;
+        self.uncertainty_at(counts_key, solver, replicates, None, None)
+    }
+
+    /// `UNCERTAINTY` for a caller that holds the field itself.
+    ///
+    /// The pool hands each task to whichever worker is free, so a cached `RECON`
+    /// answers from the cache without leaving the fit behind in that worker. A
+    /// second question about the same counts — the bootstrap — therefore has to
+    /// carry the field it describes, and the number of steps that produced it;
+    /// otherwise it lands on a worker with no `fits` entry and fails with
+    /// `unknown_fit`. The page sends the field it drew, so the map still
+    /// describes the fit that was shown.
+    pub fn uncertainty_at(
+        &self,
+        counts_key: &str,
+        solver: &str,
+        replicates: u32,
+        density: Option<&[f32]>,
+        iterations: Option<u32>,
+    ) -> Result<UncertaintyOutcome, CoreError> {
+        if replicates > MAX_BOOTSTRAP_REPLICATES {
+            return Err(CoreError::new(
+                "replicates",
+                format!(
+                    "{replicates} bootstrap replicates exceeds the {MAX_BOOTSTRAP_REPLICATES} one task will run"
+                ),
+            ));
+        }
+        let fit = self.fits.get(counts_key);
+        let (density, budget) = match (density, fit) {
+            (Some(given), _) => (given, iterations.unwrap_or(20).max(1)),
+            (None, Some(stored)) => (&stored.density[..], stored.iterations.max(1)),
+            (None, None) => {
+                return Err(CoreError::new(
+                    "unknown_fit",
+                    format!("no reconstruction for `{counts_key}`: run RECON first"),
+                ))
+            }
+        };
         let stored_counts = self.counts.get(counts_key).ok_or_else(|| {
             CoreError::new(
                 "unknown_counts",
@@ -773,6 +872,19 @@ impl Core {
             .flux
             .as_ref()
             .ok_or_else(|| CoreError::new("flux", "no flux table: run BUILD_SYSTEM first"))?;
+        if replicates > 0
+            && solver == "a1-transmission-em"
+            && stored_expected.fidelity != Fidelity::L0
+        {
+            // The refit runs the same solver on new counts, and A1's model is
+            // Beer–Lambert: on L1 data that is a model error, and the solver
+            // asserts it. Refuse here so the failure stays a coded error instead
+            // of a panic inside a worker.
+            return Err(CoreError::new(
+                "fidelity",
+                "a1-transmission-em assumes L0 data; use a2-poisson-map for this scene",
+            ));
+        }
         let problem = Problem::new(
             &stored.system,
             &counts,
@@ -809,7 +921,7 @@ impl Core {
             prior.as_ref(),
             &LaplaceConfig::default(),
         );
-        let sigma = card
+        let sigma: Vec<f32> = card
             .sigma
             .sigma
             .iter()
@@ -818,10 +930,74 @@ impl Core {
                 Uncertainty::Unconstrained => f32::NAN,
             })
             .collect();
+        // The empirical map, when it was paid for. The refit is the solver that
+        // produced the field, run for the budget it actually used, so the spread
+        // describes this pipeline rather than a solver swapped in to measure it.
+        let bootstrap = if replicates == 0 {
+            None
+        } else {
+            let observations = PoissonProblem {
+                system: &stored.system,
+                flux,
+                fidelity: stored_expected.fidelity,
+                exposure_s: stored_counts.exposure_s,
+                params: stored.scene.forward_params(),
+            };
+            let map = bootstrap_sigma(
+                &observations,
+                density,
+                replicates,
+                seed_from_key(counts_key),
+                |counts: &[f32]| {
+                    let problem = Problem::new(
+                        &stored.system,
+                        counts,
+                        flux,
+                        stored_expected.fidelity,
+                        stored_counts.exposure_s,
+                        stored.scene.forward_params(),
+                    );
+                    match solver {
+                        "a1-transmission-em" => {
+                            let config = A1Config::from_scene(&stored.scene);
+                            drive(
+                                TransmissionEm::with_start(&problem, config, &Start::default()),
+                                budget,
+                            )
+                            .density
+                        }
+                        _ => {
+                            let config = A2Config::from_scene(&stored.scene);
+                            drive(
+                                PoissonMap::init(&problem, &config, &Start::default()),
+                                budget,
+                            )
+                            .density
+                        }
+                    }
+                },
+            );
+            let bias = if map.bias.is_empty() {
+                0.0
+            } else {
+                map.bias.iter().map(|entry| entry.abs()).sum::<f32>() / map.bias.len() as f32
+            };
+            let disagreement = worst_ratio(&sigma, &map.sigma).unwrap_or(f32::NAN);
+            Some(BootstrapMap {
+                sigma: map.sigma,
+                lower: map.lower,
+                upper: map.upper,
+                replicates: map.replicates,
+                ms_per_replicate: map.ms_per_replicate,
+                bias,
+                worst_ratio: disagreement,
+            })
+        };
         Ok(UncertaintyOutcome {
             sigma,
             unconstrained: card.unconstrained() as u32,
             converged: card.has_error_bars(),
+            bootstrap,
         })
     }
 
@@ -1587,9 +1763,36 @@ impl ComputeCore {
         &self,
         counts_key: &str,
         solver: &str,
+        replicates: u32,
     ) -> Result<UncertaintyResult, JsValue> {
         self.core
-            .uncertainty(counts_key, solver)
+            .uncertainty(counts_key, solver, replicates)
+            .map(UncertaintyResult::from)
+            .map_err(fault)
+    }
+
+    /// `UNCERTAINTY` for a caller that carries the field with the request.
+    ///
+    /// Needed because a cached `RECON` does not leave its fit in the worker that
+    /// answers the next task: the density the page drew crosses with the
+    /// question, and `iterations` is the budget that produced it.
+    #[wasm_bindgen(js_name = uncertaintyAt)]
+    pub fn uncertainty_at(
+        &self,
+        counts_key: &str,
+        solver: &str,
+        replicates: u32,
+        density: Vec<f32>,
+        iterations: u32,
+    ) -> Result<UncertaintyResult, JsValue> {
+        self.core
+            .uncertainty_at(
+                counts_key,
+                solver,
+                replicates,
+                Some(&density),
+                Some(iterations),
+            )
             .map(UncertaintyResult::from)
             .map_err(fault)
     }
@@ -1765,11 +1968,23 @@ impl ReconResult {
 }
 
 /// `UNCERTAINTY` returned across the boundary.
+///
+/// The bootstrap arrays are empty and `bootstrap_replicates` is zero when the
+/// caller asked for the Laplace map only. That is one shape rather than an
+/// optional object: three empty `Float32Array`s cross as cheaply as one omitted
+/// field, and the handler transfers each buffer it is given.
 #[wasm_bindgen]
 pub struct UncertaintyResult {
     sigma: Vec<f32>,
     unconstrained: u32,
     converged: bool,
+    bootstrap_sigma: Vec<f32>,
+    bootstrap_lower: Vec<f32>,
+    bootstrap_upper: Vec<f32>,
+    bootstrap_replicates: u32,
+    bootstrap_ms_per_replicate: f64,
+    bootstrap_bias: f32,
+    bootstrap_worst_ratio: f32,
 }
 
 #[wasm_bindgen]
@@ -1792,14 +2007,72 @@ impl UncertaintyResult {
     pub fn converged(&self) -> bool {
         self.converged
     }
+
+    /// Per-voxel bootstrap σ; empty when no replicates were run.
+    #[wasm_bindgen(getter, js_name = bootstrapSigma)]
+    pub fn bootstrap_sigma(&self) -> Vec<f32> {
+        self.bootstrap_sigma.clone()
+    }
+
+    /// 16th percentile of the refits, per voxel; empty without a bootstrap.
+    #[wasm_bindgen(getter, js_name = bootstrapLower)]
+    pub fn bootstrap_lower(&self) -> Vec<f32> {
+        self.bootstrap_lower.clone()
+    }
+
+    /// 84th percentile of the refits, per voxel; empty without a bootstrap.
+    #[wasm_bindgen(getter, js_name = bootstrapUpper)]
+    pub fn bootstrap_upper(&self) -> Vec<f32> {
+        self.bootstrap_upper.clone()
+    }
+
+    /// Replicates that produced a refit; zero means only the Laplace map ran.
+    #[wasm_bindgen(getter, js_name = bootstrapReplicates)]
+    pub fn bootstrap_replicates(&self) -> u32 {
+        self.bootstrap_replicates
+    }
+
+    /// Cost of one replicate in milliseconds, or `-1` where the build is untimed.
+    #[wasm_bindgen(getter, js_name = bootstrapMsPerReplicate)]
+    pub fn bootstrap_ms_per_replicate(&self) -> f64 {
+        self.bootstrap_ms_per_replicate
+    }
+
+    /// Mean absolute bias of the refits about the estimate, in g cm⁻³.
+    #[wasm_bindgen(getter, js_name = bootstrapBias)]
+    pub fn bootstrap_bias(&self) -> f32 {
+        self.bootstrap_bias
+    }
+
+    /// Largest relative disagreement with the Laplace map; NaN without one.
+    #[wasm_bindgen(getter, js_name = bootstrapWorstRatio)]
+    pub fn bootstrap_worst_ratio(&self) -> f32 {
+        self.bootstrap_worst_ratio
+    }
 }
 
 impl From<UncertaintyOutcome> for UncertaintyResult {
     fn from(outcome: UncertaintyOutcome) -> Self {
+        let bootstrap = outcome.bootstrap.unwrap_or(BootstrapMap {
+            sigma: Vec::new(),
+            lower: Vec::new(),
+            upper: Vec::new(),
+            replicates: 0,
+            ms_per_replicate: -1.0,
+            bias: f32::NAN,
+            worst_ratio: f32::NAN,
+        });
         Self {
             sigma: outcome.sigma,
             unconstrained: outcome.unconstrained,
             converged: outcome.converged,
+            bootstrap_sigma: bootstrap.sigma,
+            bootstrap_lower: bootstrap.lower,
+            bootstrap_upper: bootstrap.upper,
+            bootstrap_replicates: bootstrap.replicates,
+            bootstrap_ms_per_replicate: bootstrap.ms_per_replicate,
+            bootstrap_bias: bootstrap.bias,
+            bootstrap_worst_ratio: bootstrap.worst_ratio,
         }
     }
 }
@@ -2494,7 +2767,7 @@ mod tests {
             .recon("counts", "a2-poisson-map", &BTreeMap::new(), 30)
             .expect("recon");
         let map = core
-            .uncertainty("counts", "a2-poisson-map")
+            .uncertainty("counts", "a2-poisson-map", 0)
             .expect("uncertainty");
         assert_eq!(map.sigma.len(), fit.density.len(), "one σ per voxel");
         assert!(
@@ -2508,7 +2781,86 @@ mod tests {
 
         // Asking about a fit that never ran is a coded error, not a panic.
         let fresh = simulated(7);
-        assert!(fresh.uncertainty("counts", "a2-poisson-map").is_err());
+        assert!(fresh.uncertainty("counts", "a2-poisson-map", 0).is_err());
+    }
+
+    #[test]
+    fn the_bootstrap_map_crosses_the_boundary_beside_the_laplace_one() {
+        let mut core = simulated(7);
+        let fit = core
+            .recon("counts", "a2-poisson-map", &BTreeMap::new(), 30)
+            .expect("recon");
+        let laplace = core
+            .uncertainty("counts", "a2-poisson-map", 0)
+            .expect("laplace");
+        assert!(
+            laplace.bootstrap.is_none(),
+            "no replicates, no empirical map"
+        );
+
+        let measured = core
+            .uncertainty("counts", "a2-poisson-map", 8)
+            .expect("bootstrap");
+        let bootstrap = measured.bootstrap.clone().expect("the map was asked for");
+        assert_eq!(bootstrap.replicates, 8, "every replicate refit");
+        assert_eq!(
+            bootstrap.sigma.len(),
+            laplace.sigma.len(),
+            "one σ per voxel"
+        );
+        assert_eq!(bootstrap.lower.len(), laplace.sigma.len());
+        assert_eq!(bootstrap.upper.len(), laplace.sigma.len());
+        assert!(
+            bootstrap
+                .sigma
+                .iter()
+                .any(|sigma| sigma.is_finite() && *sigma > 0.0),
+            "refits of a Poisson draw move"
+        );
+        assert!(
+            bootstrap.worst_ratio.is_finite() && bootstrap.worst_ratio >= 1.0,
+            "the worst ratio is a ratio, got {}",
+            bootstrap.worst_ratio
+        );
+        assert!(
+            bootstrap.bias >= 0.0,
+            "a mean absolute bias is not negative"
+        );
+
+        // The same question twice is the same answer: the seed is the counts key.
+        let again = core
+            .uncertainty("counts", "a2-poisson-map", 8)
+            .expect("bootstrap again");
+        let repeated = again.bootstrap.expect("a second bootstrap");
+        assert_eq!(
+            bootstrap.sigma, repeated.sigma,
+            "a content key pins the draws"
+        );
+        assert_eq!(bootstrap.lower, repeated.lower);
+        assert_eq!(bootstrap.upper, repeated.upper);
+        // The clock is the one thing allowed to differ between two runs.
+        assert!(repeated.ms_per_replicate > 0.0);
+
+        // The same map when the field crosses with the request, which is the
+        // path a cached `RECON` forces on the page: no `fits` entry is read.
+        let carried = core
+            .uncertainty_at(
+                "counts",
+                "a2-poisson-map",
+                8,
+                Some(&fit.density),
+                Some(fit.iterations),
+            )
+            .expect("carried bootstrap");
+        let carried_map = carried.bootstrap.expect("carried map");
+        assert_eq!(carried_map.sigma, bootstrap.sigma);
+
+        assert_eq!(
+            core.uncertainty("counts", "a2-poisson-map", MAX_BOOTSTRAP_REPLICATES + 1)
+                .expect_err("too many replicates")
+                .code,
+            "replicates"
+        );
     }
 
     #[test]

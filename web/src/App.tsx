@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DensityView } from './DensityView';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
+
+// three.js is a lazily imported chunk: it is only needed once the event sample
+// exists, and the landing route's payload budget should not pay for it.
+const Rain3D = lazy(() => import('./Rain3D'));
 import { TaskFailure, contentKey } from './compute/bus';
 import { createBrowserCompute } from './compute/compute';
 import type { BrowserCompute, CacheKind } from './compute/compute';
 import { PIPELINE_STAGES } from './compute/protocol';
+import type { TaskKind, TaskRequest } from './compute/protocol';
 import { NOMINAL_3_SIGMA } from './plot';
 import { recordedVerdict, recordedVerdicts } from './recorded';
 import { emptyTail, wilsonInterval } from './resolution';
+import { decodeShare, encodeShare } from './share';
 import sceneJson from './scenes/default.json?raw';
 
 /** The exposure the page opens on, in seconds. */
@@ -38,6 +44,17 @@ const LEE_U0 = 2.5;
  * beside the control, so the trade is visible instead of assumed.
  */
 const TOY_CHOICES = [50, 200, 500, 1000];
+
+/**
+ * Replicates the button refits for the empirical σ map.
+ *
+ * Each one is a full solver run, so the cost is linear in this number and the
+ * page has no clock to report it with (the browser build of the bootstrap runs
+ * untimed). Sixteen is enough to see that the empirical map disagrees with the
+ * Laplace one; it is not enough to quote a coverage rate, which is why the
+ * caption points at the campaign rather than reading the page as one.
+ */
+const BOOTSTRAP_REPLICATES = 16;
 
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
@@ -83,6 +100,15 @@ type BuildState =
       sigmaUnconstrained: number;
       /** Whether the σ solve met its tolerance. */
       sigmaConverged: boolean;
+      /** The empirical σ map, present only when the reader asked for refits. */
+      bootstrap: {
+        sigma: Float32Array | null;
+        lower: Float32Array | null;
+        upper: Float32Array | null;
+        replicates: number;
+        bias: number;
+        worstRatio: number;
+      };
       /** A7's ellipse posterior: `[min, max]` per axis, flattened. */
       mcmc: {
         centre: Float32Array;
@@ -182,24 +208,66 @@ function describe(state: BuildState, cache: CacheKind | null): string {
  * the bus caches at 3600 s, so returning to the opening exposure is instant.
  */
 export function App() {
+  // A shared link reproduces its scene and exposure. Anything unreadable opens
+  // the default scene rather than half of one.
+  const shared = useMemo(
+    () => (typeof window === 'undefined' ? null : decodeShare(window.location.hash)),
+    [],
+  );
+  const opening = shared
+    ? Math.min(MAX_EXPOSURE, Math.max(MIN_EXPOSURE, shared.exposure))
+    : DEFAULT_EXPOSURE;
   const [state, setState] = useState<BuildState>({ status: 'running' });
   const [cache, setCache] = useState<CacheKind | null>(null);
-  const [requested, setRequested] = useState(DEFAULT_EXPOSURE);
-  const [exposure, setExposure] = useState(DEFAULT_EXPOSURE);
+  const [requested, setRequested] = useState(opening);
+  const [exposure, setExposure] = useState(opening);
   const [leeToys, setLeeToys] = useState(LEE_TOYS);
+  // Zero keeps the page's default cost; the button re-runs one task because
+  // everything upstream of `UNCERTAINTY` shares its content key.
+  const [bootstrapReplicates, setBootstrapReplicates] = useState(0);
   // The scene document the whole page runs on. The Observatory edits the
   // detector pose; every stage downstream is content addressed, so a moved
   // detector rebuilds the operator and leaves the flux table alone.
-  const [scene, setScene] = useState(sceneJson);
+  const [scene, setScene] = useState(shared?.scene ?? sceneJson);
   const grid = useMemo(
-    () => (JSON.parse(scene) as { grid: { origin_m: [number, number]; h_m: number } }).grid,
+    () =>
+      (
+        JSON.parse(scene) as {
+          grid: { origin_m: [number, number]; h_m: number; n?: [number, number] };
+        }
+      ).grid,
     [scene],
   );
+  // Both rain views describe the same slice: the scene's own grid, not a
+  // renderer's idea of where the voxels are.
+  const rainGeometry = useMemo(
+    () => ({
+      width: grid.n?.[0] ?? 1,
+      height: grid.n?.[1] ?? 1,
+      origin: grid.origin_m,
+      h: grid.h_m,
+    }),
+    [grid],
+  );
+  // Whether this browser can draw the tracks as geometry. Probed once, because
+  // a context is expensive to create and the answer does not change.
+  const webgl = useMemo(() => {
+    if (typeof document === 'undefined') return false;
+    try {
+      return Boolean(document.createElement('canvas').getContext('webgl2'));
+    } catch {
+      return false;
+    }
+  }, []);
   const started = useRef<Promise<BrowserCompute> | null>(null);
   // Chains run one at a time. The pool schedules any task on any free worker,
   // so two chains building the same keys at once would answer the second from
   // the cache and leave its worker without the state its next task needs.
   const chain = useRef<Promise<void>>(Promise.resolve());
+  // The first chain after a load rebuilds the workers' state. A cached result
+  // is data, not an operator, counts or fit: answering the whole chain from
+  // IndexedDB leaves the worker that runs the next task without any of them.
+  const rebuilding = useRef(true);
 
   /**
    * One bus for the page's lifetime: a slider move must not spawn a new pool.
@@ -218,6 +286,17 @@ export function App() {
       void created.then(({ bus }) => bus.close());
     };
   }, []);
+
+  // The URL is the share button. Written whenever the settled state changes, so
+  // a copied address is always the universe on screen; replaced rather than
+  // pushed, so dragging the exposure does not fill the back button with history.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hash = encodeShare({ scene, exposure });
+    if (window.location.hash !== hash) {
+      window.history.replaceState(null, '', hash);
+    }
+  }, [scene, exposure]);
 
   // A drag fires dozens of input events; the pipeline should run once it stops.
   // The image keeps showing the previous exposure until the new one lands.
@@ -244,9 +323,12 @@ export function App() {
         const { bus, cache: kind } = await compute();
         if (!live) return;
         setCache(kind);
+        const submit = <K extends TaskKind>(task: TaskRequest<K>) =>
+          bus.submit(task, rebuilding.current ? { fresh: true } : {});
+        const rebuild = rebuilding.current;
 
         const buildPayload = { sceneJson: scene };
-        const build = await bus.submit({
+        const build = await submit({
           id: crypto.randomUUID(),
           kind: 'BUILD_SYSTEM',
           // The key is the hash of what the task reads, so an identical scene
@@ -259,7 +341,7 @@ export function App() {
         // No density: the core evaluates the scene it just built.
         const expectedPayload = { systemKey: build.systemKey };
         const expectedKey = await contentKey('EXPECTED', expectedPayload);
-        const expected = await bus.submit({
+        const expected = await submit({
           id: crypto.randomUUID(),
           kind: 'EXPECTED',
           key: expectedKey,
@@ -269,7 +351,7 @@ export function App() {
 
         const simulatePayload = { expectedKey, seed: '7', exposureSeconds: exposure };
         const countsKey = await contentKey('SIMULATE', simulatePayload);
-        const counts = await bus.submit({
+        const counts = await submit({
           id: crypto.randomUUID(),
           kind: 'SIMULATE',
           key: countsKey,
@@ -285,7 +367,7 @@ export function App() {
           params: {},
           iterations: 20,
         };
-        const recon = await bus.submit({
+        const recon = await submit({
           id: crypto.randomUUID(),
           kind: 'RECON',
           key: await contentKey('RECON', reconPayload),
@@ -295,8 +377,18 @@ export function App() {
 
         // The error bars are a task of their own: one CG solve per voxel, and
         // the fit they describe is already in the worker under this key.
-        const sigmaPayload = { countsKey, solver: 'a2-poisson-map' as const };
-        const sigma = await bus.submit({
+        // The error bars carry the field they describe. A `RECON` answered from
+        // the cache leaves no fit in whichever worker gets the next task, so the
+        // request cannot depend on one: offline — or on any revisit after the
+        // cache is warm — that dependency is `unknown_fit`.
+        const sigmaPayload = {
+          countsKey,
+          solver: 'a2-poisson-map' as const,
+          replicates: bootstrapReplicates,
+          density: recon.density,
+          iterations: recon.iterations,
+        };
+        const sigma = await submit({
           id: crypto.randomUUID(),
           kind: 'UNCERTAINTY',
           key: await contentKey('UNCERTAINTY', sigmaPayload),
@@ -308,7 +400,7 @@ export function App() {
         // corridor in the default scene is 1 m wide, which is two voxels at the
         // grid's 0.5 m, so the bank spans one and two.
         const scanPayload = { countsKey, scalesVoxels: [1, 2], profileNuisances: false };
-        const scan = await bus.submit({
+        const scan = await submit({
           id: crypto.randomUUID(),
           kind: 'SCAN',
           key: await contentKey('SCAN', scanPayload),
@@ -339,7 +431,7 @@ export function App() {
           steps: 400,
         };
         const mcmcStarted = performance.now();
-        const mcmc = await bus.submit({
+        const mcmc = await submit({
           id: crypto.randomUUID(),
           kind: 'MCMC',
           key: await contentKey('MCMC', mcmcPayload),
@@ -358,7 +450,7 @@ export function App() {
           u0: LEE_U0,
         };
         const leeStarted = performance.now();
-        const lee = await bus.submit({
+        const lee = await submit({
           id: crypto.randomUUID(),
           kind: 'LEE_CALIB',
           key: await contentKey('LEE_CALIB', leePayload),
@@ -372,7 +464,7 @@ export function App() {
         // its tracks arrive packed in one buffer.
         const eventPayload = { sceneKey: build.systemKey, seed: '11', tracks: 20_000 };
         const rainStarted = performance.now();
-        const rain = await bus.submit({
+        const rain = await submit({
           id: crypto.randomUUID(),
           kind: 'EVENT_MC',
           key: await contentKey('EVENT_MC', eventPayload),
@@ -382,6 +474,7 @@ export function App() {
         const rainMs = performance.now() - rainStarted;
 
         if (live) {
+          if (rebuild) rebuilding.current = false;
           setState({
             status: 'ok',
             rows: build.rows,
@@ -395,6 +488,14 @@ export function App() {
             sigma: sigma.sigma as Float32Array,
             sigmaUnconstrained: sigma.unconstrained,
             sigmaConverged: sigma.converged,
+            bootstrap: {
+              sigma: (sigma.bootstrapSigma as Float32Array | undefined) ?? null,
+              lower: (sigma.bootstrapLower as Float32Array | undefined) ?? null,
+              upper: (sigma.bootstrapUpper as Float32Array | undefined) ?? null,
+              replicates: sigma.bootstrapReplicates ?? 0,
+              bias: sigma.bootstrapBias ?? Number.NaN,
+              worstRatio: sigma.bootstrapWorstRatio ?? Number.NaN,
+            },
             mcmc: {
               centre: mcmc.centre as Float32Array,
               semi: mcmc.semi as Float32Array,
@@ -449,7 +550,7 @@ export function App() {
     };
     // A new toy count re-runs the calibration. Everything upstream shares a
     // content key, so the bus answers from cache and only the toys are computed.
-  }, [exposure, leeToys, scene]);
+  }, [exposure, leeToys, scene, bootstrapReplicates]);
 
   const shown = state.status === 'ok' ? state : null;
   // The rate the page quotes is a measurement, so it carries the interval that
@@ -511,19 +612,62 @@ export function App() {
           leeU0={LEE_U0}
           leeMaxZ={shown?.lee.maxToyZ ?? 0}
         />
-        <RainView
-          tracks={shown?.rain.tracks ?? null}
-          stride={shown?.rain.stride ?? 9}
-          generated={shown?.rain.generated ?? 0}
-          survivors={shown?.rain.survivors ?? 0}
-          ms={shown?.rain.ms ?? 0}
-          geometry={{
-            width: shown?.grid ?? 1,
-            height: Math.max(1, Math.ceil((shown?.cols ?? 1) / (shown?.grid ?? 1))),
-            origin: grid.origin_m,
-            h: grid.h_m,
-          }}
-        />
+        {shown ? (
+          <p
+            className="detail"
+            data-testid="bootstrap"
+            data-replicates={shown.bootstrap.replicates}
+            data-worst-ratio={shown.bootstrap.worstRatio}
+          >
+            {shown.bootstrap.replicates === 0
+              ? 'The bars beside the density are the Laplace map: the curvature of the likelihood at the fit, which is a local Gaussian statement. '
+              : `Refitting ${shown.bootstrap.replicates} Poisson draws of this fit's own λ̂ gives an empirical σ that differs from the Laplace map by up to ${shown.bootstrap.worstRatio.toFixed(1)}×, with a mean bias of ${shown.bootstrap.bias.toFixed(4)} g cm⁻³. Whether either interval covers the truth is a recorded measurement rather than a property of this page: A11's campaign says the bars are too narrow and the sampler is the fix. `}
+            {shown.bootstrap.replicates === 0 ? (
+              <button
+                type="button"
+                data-testid="bootstrap-measure"
+                onClick={() => setBootstrapReplicates(BOOTSTRAP_REPLICATES)}
+              >
+                Refit {BOOTSTRAP_REPLICATES} Poisson draws
+              </button>
+            ) : null}
+          </p>
+        ) : null}
+        {/* The tracks are geometry when the browser can draw it, and pixels when
+            it cannot: the 2D panel is also the Suspense fallback while the chunk
+            loads, so the sample is never missing from the page. */}
+        {shown?.rain.tracks && shown.rain.tracks.length > 0 && webgl ? (
+          <Suspense
+            fallback={
+              <RainView
+                tracks={shown.rain.tracks}
+                stride={shown.rain.stride}
+                generated={shown.rain.generated}
+                survivors={shown.rain.survivors}
+                ms={shown.rain.ms}
+                geometry={rainGeometry}
+              />
+            }
+          >
+            <Rain3D
+              tracks={shown.rain.tracks}
+              stride={shown.rain.stride}
+              geometry={rainGeometry}
+              generated={shown.rain.generated}
+              survivors={shown.rain.survivors}
+              ms={shown.rain.ms}
+            />
+          </Suspense>
+        ) : (
+          <RainView
+            tracks={shown?.rain.tracks ?? null}
+            stride={shown?.rain.stride ?? 9}
+            generated={shown?.rain.generated ?? 0}
+            survivors={shown?.rain.survivors ?? 0}
+            ms={shown?.rain.ms ?? 0}
+            geometry={rainGeometry}
+          />
+        )}
         {shown ? (
           <p
             className="detail"

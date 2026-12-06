@@ -13,7 +13,7 @@
  * `node --test`, with no browser and no WASM runtime.
  */
 
-import type { PayloadOf, TaskEvent, TaskRequest } from './protocol.ts';
+import type { PayloadOf, Results, TaskEvent, TaskRequest } from './protocol.ts';
 
 /**
  * The `Z` field a scan returns, before the handler transfers it.
@@ -41,6 +41,20 @@ export interface ScanField {
  * `Uint32Array`. Widening it here lets `worker.ts` pass the real class without a
  * cast, and `handleTask` is where it becomes the pair the protocol promises.
  */
+export interface UncertaintyOut {
+  sigma: Float32Array;
+  unconstrained: number;
+  converged: boolean;
+  /** Absent when no replicates were asked for. */
+  bootstrapSigma?: Float32Array;
+  bootstrapLower?: Float32Array;
+  bootstrapUpper?: Float32Array;
+  bootstrapReplicates?: number;
+  bootstrapMsPerReplicate?: number;
+  bootstrapBias?: number;
+  bootstrapWorstRatio?: number;
+}
+
 export interface BuildSummaryOut {
   systemKey: string;
   rows: number;
@@ -88,7 +102,20 @@ export interface ComputeCore {
   uncertainty(
     countsKey: string,
     solver: string,
-  ): { sigma: Float32Array; unconstrained: number; converged: boolean };
+    replicates?: number,
+  ): UncertaintyOut;
+  /**
+   * The same answer for a caller that carries the field and its budget, so the
+   * task does not depend on a `RECON` that may be answered from the cache in
+   * another worker.
+   */
+  uncertaintyAt(
+    countsKey: string,
+    solver: string,
+    replicates: number,
+    density: Float32Array,
+    iterations: number,
+  ): UncertaintyOut;
   /**
    * A7's ellipse posterior. The prior arrives as three `{min, max}` bounds per
    * family, which are flattened because wasm takes plain arrays.
@@ -306,20 +333,54 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
       }
       case 'UNCERTAINTY': {
         const payload = request.payload as PayloadOf<'UNCERTAINTY'>;
-        const outcome = core.uncertainty(payload.countsKey, payload.solver);
+        // The self-contained path when the page sends the field it drew: a
+        // cached `RECON` leaves no fit behind in whichever worker answers this.
+        const outcome =
+          payload.density !== undefined && payload.iterations !== undefined
+            ? core.uncertaintyAt(
+                payload.countsKey,
+                payload.solver,
+                payload.replicates ?? 0,
+                payload.density as Float32Array,
+                payload.iterations,
+              )
+            : core.uncertainty(
+                payload.countsKey,
+                payload.solver,
+                payload.replicates ?? 0,
+              );
         // Read once: a wasm getter converts the vector on every call, and the
-        // transfer list must name the buffer actually handed over.
+        // transfer list must name the buffer actually handed over. The same
+        // goes for the three empirical arrays, which are read here rather than
+        // inside the branch that decides whether to send them.
         const sigma = outcome.sigma;
-        return {
-          id,
-          type: 'result',
-          result: {
-            sigma,
-            unconstrained: outcome.unconstrained,
-            converged: outcome.converged,
-          },
-          transfer: [transferable(sigma)],
+        const replicates = outcome.bootstrapReplicates ?? 0;
+        const result: Results['UNCERTAINTY'] = {
+          sigma,
+          unconstrained: outcome.unconstrained,
+          converged: outcome.converged,
+          bootstrapReplicates: replicates,
+          bootstrapMsPerReplicate: outcome.bootstrapMsPerReplicate ?? -1,
+          bootstrapBias: outcome.bootstrapBias ?? Number.NaN,
+          bootstrapWorstRatio: outcome.bootstrapWorstRatio ?? Number.NaN,
         };
+        const transfer = [transferable(sigma)];
+        if (
+          replicates > 0 &&
+          outcome.bootstrapSigma &&
+          outcome.bootstrapLower &&
+          outcome.bootstrapUpper
+        ) {
+          result.bootstrapSigma = outcome.bootstrapSigma;
+          result.bootstrapLower = outcome.bootstrapLower;
+          result.bootstrapUpper = outcome.bootstrapUpper;
+          transfer.push(
+            transferable(outcome.bootstrapSigma),
+            transferable(outcome.bootstrapLower),
+            transferable(outcome.bootstrapUpper),
+          );
+        }
+        return { id, type: 'result', result, transfer };
       }
       case 'MCMC': {
         const payload = request.payload as PayloadOf<'MCMC'>;

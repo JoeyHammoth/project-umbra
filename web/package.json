@@ -10,19 +10,21 @@
     "build:wasm": "node scripts/build-wasm.mjs",
     "build": "npm run build:wasm && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/compute/bus.test.ts src/compute/handler.test.ts src/compute/cache.test.ts src/ramp.test.ts src/plot.test.ts src/record.test.ts src/resolution.test.ts src/rain.test.ts src/schematic.test.ts",
+    "test": "node --test src/compute/bus.test.ts src/compute/handler.test.ts src/compute/cache.test.ts src/ramp.test.ts src/plot.test.ts src/record.test.ts src/resolution.test.ts src/rain.test.ts src/schematic.test.ts src/share.test.ts",
     "check:browser": "node scripts/check-browser.mjs",
     "check:budget": "node scripts/check-budget.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "three": "^0.180.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.180.0",
     "@vitejs/plugin-react": "^6.3.0",
     "fake-indexeddb": "^6.2.8",
     "typescript": "^7.0.2",

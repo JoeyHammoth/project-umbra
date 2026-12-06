@@ -40,6 +40,24 @@ use crate::laplace::PoissonProblem;
 /// Poisson draw stream, kept apart from the simulator's and the scan's.
 const BOOTSTRAP_STREAM: u64 = 0xB0_07_57_2A_9C_00_00_01;
 
+/// The start of a timed section, or `None` where this build has no clock.
+///
+/// The bootstrap runs inside the browser's wasm worker as well as on the
+/// command line, and `wasm32-unknown-unknown` has no `Instant::now`: calling it
+/// panics. The alternative — a `cfg` around the whole replicate loop — would be
+/// two implementations of the measurement, so the clock is the only thing that
+/// goes away.
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_start() -> Option<std::time::Instant> {
+    Some(std::time::Instant::now())
+}
+
+/// No clock in the browser build.
+#[cfg(target_arch = "wasm32")]
+fn clock_start() -> Option<std::time::Instant> {
+    None
+}
+
 /// Per-voxel bootstrap result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootstrapSigma {
@@ -191,7 +209,7 @@ where
 
     let mut rng = Philox::new(seed, BOOTSTRAP_STREAM);
     let mut samples: Vec<Vec<f32>> = Vec::with_capacity(replicates as usize);
-    let start = std::time::Instant::now();
+    let start = clock_start();
 
     for _ in 0..replicates {
         let counts: Vec<f32> = lambda
@@ -206,7 +224,13 @@ where
     }
 
     let done = samples.len() as u32;
-    let ms_per_replicate = 1000.0 * start.elapsed().as_secs_f64() / f64::from(replicates.max(1));
+    // `-1.0` where the build cannot time itself, matching how the scan reports
+    // its own durations in the browser: a measured zero would read as "too fast
+    // to time", and `Instant::now` panics on `wasm32-unknown-unknown` rather
+    // than returning something a report could quietly divide by.
+    let ms_per_replicate = start.map_or(-1.0, |start| {
+        1000.0 * start.elapsed().as_secs_f64() / f64::from(replicates.max(1))
+    });
     let count = f64::from(done.max(1));
     let mut out_mean = vec![0.0f32; n];
     let mut sigma = vec![0.0f32; n];
