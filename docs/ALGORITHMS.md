@@ -482,9 +482,11 @@ On a synthetic two-beam scene (450 rays, λ₀ = 1000, κ = 0.4 m⁻¹, exact Po
 counts) the sampler recovers the injected centre to within 0.015 m and the
 semi-axes to within 0.02 m, with split-`R̂` = 1.00 and τ ≈ 1.3. The question #108
 could not answer — do the intervals cover at their stated rate? — is measured in
-`crates/umbra-infer/tests/coverage.rs` (`--release --ignored`): over 40 random
-voids, 40/40 converged and the 16–84th percentile intervals covered
-**154 of 240** parameters, **64.2%**, against the nominal 68.27%. That is
+`crates/umbra-infer/tests/coverage.rs` (`--release --ignored`): over 100 random
+voids, 100/100 converged and the 16–84th percentile intervals covered
+**398 of 600** parameters, **66.3%**, against the nominal 68.27% (a 40-void
+sample of the same run gave 64.2%, which is why the criterion's 100 is the
+number recorded). That is
 parameter coverage, not the voxel-σ coverage the Laplace bars were measured on
 (7.1%); the two are different objects, and comparing them directly would be the
 category error the roadmap's exit criterion is careful about.
