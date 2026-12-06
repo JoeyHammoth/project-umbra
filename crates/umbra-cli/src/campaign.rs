@@ -622,6 +622,9 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     // and the table reports both counts rather than only the rate.
     let mut inside = 0u32;
     let mut centred = 0u32;
+    let mut width_inside = 0u32;
+    let mut width_total = 0u32;
+    let mut width_unusable = 0u32;
     let mut total = 0u32;
     let mut unusable = 0u32;
     let mut percentile_inside = 0u32;
@@ -690,6 +693,12 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         // what says which one the pipeline has.
         let about_mean = coverage(&estimate, &map.sigma, &map.mean);
         centred += about_mean.inside;
+        // The same width moved onto the refit mean: coverage of the bars with the
+        // bias taken out of the centre, which is the width-only half of the miss.
+        let width = map.mean_centred_coverage(&truth);
+        width_inside += width.inside;
+        width_total += width.total;
+        width_unusable += width.unusable;
         for bias in &map.bias {
             bias_total += f64::from(bias.abs());
         }
@@ -705,6 +714,7 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let elapsed = start.elapsed().as_secs_f64();
     let measured = coverage_rate(inside, total);
     let percentile = coverage_rate(percentile_inside, percentile_total);
+    let width = coverage_rate(width_inside, width_total);
     let document = bootstrap_document(
         &spec,
         &scene_path,
@@ -733,6 +743,8 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         degenerate,
         &ratios,
         &fisher_map,
+        &width,
+        width_unusable,
     );
     write(&report_path, &document)?;
     println!(
@@ -781,6 +793,8 @@ fn bootstrap_document(
     degenerate: u32,
     ratios: &[f32],
     fisher: &SigmaMap,
+    width: &(f64, f64, f64),
+    width_unusable: u32,
 ) -> String {
     let constrained = fisher.sigma.iter().filter(|s| s.is_constrained()).count();
     let mut sorted = ratios.to_vec();
@@ -870,7 +884,35 @@ fn bootstrap_document(
         "| Refit mean within one σ of the estimate | {:.3} |\n",
         centred_rate
     ));
-    out.push_str(&format!("| Mean absolute bias | {mean_bias:.4} g cm⁻³ |\n"));
+    out.push_str(&format!(
+        "| Mean absolute bias | {mean_bias:.4} g cm⁻³ |\n\n"
+    ));
+
+    out.push_str("### The same width on the refit mean\n\n");
+    out.push_str(
+        "Moving the identical ±σ width onto the refit mean takes the pipeline's bias out of \
+         the centre and leaves only its width. Read together with the table above, this splits \
+         the miss into its two halves: a rate near 0.6827 here with a low rate there says the \
+         bars are the right size and the estimate's offset is the whole story; a low rate here \
+         as well says the width is wrong too, and no re-centring can repair it.\n\n",
+    );
+    out.push_str("| | |\n|---|---|\n");
+    out.push_str(&format!("| Observed | {:.3} |\n", width.0));
+    out.push_str(&format!(
+        "| Wilson 95% | [{:.3}, {:.3}] |\n",
+        width.1, width.2
+    ));
+    out.push_str(&format!(
+        "| Contains 0.6827 | {} |\n",
+        if width.1 <= 0.6827 && 0.6827 <= width.2 {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    out.push_str(&format!(
+        "| Voxels with no usable σ | {width_unusable} |\n\n"
+    ));
 
     out.push_str("## The percentile interval\n\n");
     out.push_str(

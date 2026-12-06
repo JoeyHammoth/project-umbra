@@ -113,6 +113,42 @@ impl BootstrapSigma {
             interval: wilson(inside, total),
         }
     }
+
+    /// Coverage of `mean ± σ` against the truth.
+    ///
+    /// The percentile interval above is the bootstrap's own, and its centre is
+    /// the median refit; this one keeps the same width and puts it on the refit
+    /// *mean*. The difference between the two rates is the bias: a pipeline whose
+    /// estimate sits off the truth while its refits scatter around it can only
+    /// cover at the stated rate if the interval is moved to where the refits say
+    /// the truth is. So this is the width-only measurement — if it reaches 68.27%
+    /// and the others do not, the bars are the right size and the offset is the
+    /// whole story.
+    ///
+    /// It is not a usable interval: it is centred on a quantity the pipeline does
+    /// not report as its answer. It exists to separate two failures.
+    pub fn mean_centred_coverage(&self, truth: &[f32]) -> Coverage {
+        assert_eq!(self.len(), truth.len(), "one interval per voxel");
+        let mut inside = 0u32;
+        let mut total = 0u32;
+        let mut unusable = 0u32;
+        for ((mean, sigma), truth) in self.mean.iter().zip(&self.sigma).zip(truth) {
+            if !sigma.is_finite() || *sigma <= 0.0 || !mean.is_finite() {
+                unusable += 1;
+                continue;
+            }
+            total += 1;
+            if (mean - truth).abs() <= *sigma {
+                inside += 1;
+            }
+        }
+        Coverage {
+            inside,
+            total,
+            unusable,
+            interval: wilson(inside, total),
+        }
+    }
 }
 
 /// Runs the parametric bootstrap at `rho_hat`.
@@ -404,6 +440,44 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[test]
+    fn re_centring_the_bars_reports_the_width_not_the_offset() {
+        // Refits that inherit a common offset +0.2 g cm⁻³ with σ = 0.1: bars about
+        // the estimate miss, and bars about the mean miss too. That is the point —
+        // a bootstrap of the same pipeline cannot see a bias every replicate
+        // shares, so re-centring buys nothing and the rate reports the width.
+        let biased = BootstrapSigma {
+            mean: vec![2.85; 2],
+            sigma: vec![0.1; 2],
+            lower: vec![2.75; 2],
+            upper: vec![2.95; 2],
+            median: vec![2.85; 2],
+            bias: vec![0.2; 2],
+            replicates: 200,
+            ms_per_replicate: 1.0,
+        };
+        let truth = [2.65f32, 2.65];
+        assert_eq!(biased.mean_centred_coverage(&truth).inside, 0);
+        assert_eq!(biased.percentile_coverage(&truth).inside, 0);
+
+        // The same spread, centred on the truth: now the width is what is being
+        // measured, and it covers both voxels.
+        let truthful = BootstrapSigma {
+            mean: vec![2.65; 2],
+            ..biased.clone()
+        };
+        assert_eq!(truthful.mean_centred_coverage(&truth).inside, 2);
+
+        // A zero spread is not a zero-width pass: it is excluded and counted.
+        let flat = BootstrapSigma {
+            sigma: vec![0.0; 2],
+            ..biased
+        };
+        let counted = flat.mean_centred_coverage(&truth);
+        assert_eq!(counted.total, 0);
+        assert_eq!(counted.unusable, 2);
     }
 
     #[test]
