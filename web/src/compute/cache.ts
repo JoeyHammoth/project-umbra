@@ -27,34 +27,50 @@
  * payload, dropping the oldest writes first. A quota failure that still happens
  * clears the store and retries once, because the result the caller is waiting
  * for is worth more than the ones already cached.
+ *
+ * The age and size of every entry live in a second store rather than beside the
+ * payload. Deciding what to drop only needs those numbers, and reading them out
+ * of the payload store means deserialising every cached result — tens of
+ * megabytes of typed array — after every write, on the thread that is trying to
+ * paint the result the reader is waiting for. The two stores are written in one
+ * transaction, so they cannot disagree about what is cached.
  */
 
 import type { CacheStore, CachedResult } from './bus.ts';
 
 const DB_NAME = 'umbra-compute';
-const STORE = 'results';
+const RESULTS = 'results';
+const META = 'meta';
 /**
- * v4 because a result gained a field: `LEE_CALIB` now carries `eulerStderr`,
- * and a v3 record would come back without it and be drawn as a band 0 wide.
- * v3 added `meanEulerAtU0` for the same reason; v2 records carry their own key,
- * age and size; v1 stored the bare result.
+ * v5 because the payload and its metadata are now separate stores: a v4 database
+ * would answer a `meta` read with nothing and every entry would look weightless.
+ * v4 added `eulerStderr` to `LEE_CALIB`; v3 added `meanEulerAtU0`; v2 records
+ * carried their own key, age and size; v1 stored the bare result.
  */
-const VERSION = 4;
+const VERSION = 5;
 
 /** How much the cache may hold before the oldest entries are dropped. */
 export interface CacheBudget {
-  /** Entries kept at most. Defaults to 16. */
+  /**
+   * Entries kept at most. Defaults to 24.
+   *
+   * The page's pipeline writes 10 results per exposure and one more when the
+   * reader asks for the sampled map, so two exposures' worth is 21 entries. A
+   * budget that rounds down to one exposure makes moving the slider away and
+   * back a re-run of the most expensive fit on the page; 24 holds both and
+   * leaves room for a third partial one.
+   */
   maxEntries?: number;
   /** Estimated payload bytes kept at most. Defaults to 64 MiB. */
   maxBytes?: number;
 }
 
-const DEFAULT_MAX_ENTRIES = 16;
+const DEFAULT_MAX_ENTRIES = 24;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 
-interface Stored {
+/** What eviction needs to know about an entry, without reading its payload. */
+interface Meta {
   key: string;
-  value: CachedResult;
   storedAt: number;
   bytes: number;
 }
@@ -111,33 +127,26 @@ export class IdbCache implements CacheStore {
 
   async get(key: string): Promise<CachedResult | undefined> {
     try {
-      const stored = (await this.request('readonly', (store) => store.get(key))) as
-        | Stored
+      const stored = (await this.request('readonly', (results) => results.get(key))) as
+        | CachedResult
         | undefined;
-      // A record from a store this version cannot read is a miss, not a hit
-      // with an undefined payload.
-      return stored && 'value' in stored ? stored.value : undefined;
+      return stored;
     } catch {
       return undefined;
     }
   }
 
   async set(key: string, result: CachedResult): Promise<void> {
-    const record: Stored = {
-      key,
-      value: result,
-      storedAt: this.stamp(),
-      bytes: byteLengthOf(result),
-    };
+    const meta: Meta = { key, storedAt: this.stamp(), bytes: byteLengthOf(result) };
     try {
-      await this.put(record);
+      await this.write(key, result, meta);
     } catch {
       // A full quota surfaces here first. The cache is disposable and the caller
       // is waiting on this result, so the store is cleared and the write retried
       // once; if that fails too, the task simply was not cached.
       try {
-        await this.request('readwrite', (store) => store.clear());
-        await this.put(record);
+        await this.clear();
+        await this.write(key, result, meta);
       } catch {
         return;
       }
@@ -164,8 +173,18 @@ export class IdbCache implements CacheStore {
     return this.clock;
   }
 
-  private put(record: Stored): Promise<unknown> {
-    return this.request('readwrite', (store) => store.put(record, record.key));
+  private write(key: string, result: CachedResult, meta: Meta): Promise<void> {
+    return this.commit((results, index) => {
+      results.put(result, key);
+      index.put(meta, key);
+    });
+  }
+
+  private clear(): Promise<void> {
+    return this.commit((results, index) => {
+      results.clear();
+      index.clear();
+    });
   }
 
   /**
@@ -175,9 +194,13 @@ export class IdbCache implements CacheStore {
    * timestamp would copy a 60 MB result on the hot path of a *hit*, which costs
    * more than the eviction it would avoid; the keys are content hashes, so the
    * entries that are cheap to lose are also the ones no page is asking for.
+   *
+   * The scan reads the metadata store, not the payload store: what it needs is
+   * each entry's age and size, and asking for that from the payloads means
+   * deserialising every cached result after every write.
    */
   private async evict(): Promise<void> {
-    const records = (await this.request('readonly', (store) => store.getAll())) as Stored[];
+    const records = (await this.request('readonly', (_results, index) => index.getAll())) as Meta[];
     let bytes = records.reduce((total, record) => total + record.bytes, 0);
     if (records.length <= this.maxEntries && bytes <= this.maxBytes) return;
     const oldest = [...records].sort((one, two) => one.storedAt - two.storedAt);
@@ -192,16 +215,13 @@ export class IdbCache implements CacheStore {
     await this.deleteMany(victims);
   }
 
-  private async deleteMany(keys: string[]): Promise<void> {
-    if (keys.length === 0) return;
-    const db = await this.open();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      const store = tx.objectStore(STORE);
-      for (const key of keys) store.delete(key);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
-      tx.onerror = () => reject(tx.error ?? new Error('indexedDB delete failed'));
+  private deleteMany(keys: string[]): Promise<void> {
+    if (keys.length === 0) return Promise.resolve();
+    return this.commit((results, index) => {
+      for (const key of keys) {
+        results.delete(key);
+        index.delete(key);
+      }
     });
   }
 
@@ -213,11 +233,14 @@ export class IdbCache implements CacheStore {
       const request = factory.open(this.name, VERSION);
       request.onupgradeneeded = () => {
         const db = request.result;
-        // v1 held bare results; every record this version writes carries its own
-        // key, age and size. The cache is disposable, so upgrading recreates the
-        // store rather than reading records it cannot account for.
-        if (db.objectStoreNames.contains(STORE)) db.deleteObjectStore(STORE);
-        db.createObjectStore(STORE);
+        // v1 held bare results and v4 kept each record's age and size beside its
+        // payload. The cache is disposable, so upgrading recreates the stores
+        // rather than reading records it cannot account for.
+        for (const store of [RESULTS, META]) {
+          if (db.objectStoreNames.contains(store)) db.deleteObjectStore(store);
+        }
+        db.createObjectStore(RESULTS);
+        db.createObjectStore(META);
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error ?? new Error('indexedDB open failed'));
@@ -230,14 +253,14 @@ export class IdbCache implements CacheStore {
   /** Runs one request in its own transaction and resolves with its result. */
   private async request<T>(
     mode: IDBTransactionMode,
-    op: (store: IDBObjectStore) => IDBRequest<T>,
+    op: (results: IDBObjectStore, meta: IDBObjectStore) => IDBRequest<T>,
   ): Promise<T> {
     const db = await this.open();
     return new Promise<T>((resolve, reject) => {
       let request: IDBRequest<T>;
       try {
-        const tx = db.transaction(STORE, mode);
-        request = op(tx.objectStore(STORE));
+        const tx = db.transaction([RESULTS, META], mode);
+        request = op(tx.objectStore(RESULTS), tx.objectStore(META));
         tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
       } catch (error) {
         // A connection closed under us is not recoverable in place; forget it so
@@ -248,6 +271,32 @@ export class IdbCache implements CacheStore {
       }
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error ?? new Error('indexedDB request failed'));
+    });
+  }
+
+  /**
+   * Writes to both stores in one transaction and resolves when it commits.
+   *
+   * One transaction is the point: a payload with no metadata would be invisible
+   * to eviction and would sit in the store until the quota failed.
+   */
+  private async commit(
+    work: (results: IDBObjectStore, meta: IDBObjectStore) => void,
+  ): Promise<void> {
+    const db = await this.open();
+    await new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([RESULTS, META], 'readwrite');
+        work(tx.objectStore(RESULTS), tx.objectStore(META));
+      } catch (error) {
+        this.database = null;
+        reject(error);
+        return;
+      }
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
+      tx.onerror = () => reject(tx.error ?? new Error('indexedDB write failed'));
     });
   }
 }

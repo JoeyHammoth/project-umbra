@@ -114,6 +114,52 @@ test('a read does not refresh an entry, and the test says so', async () => {
   await cache.close();
 });
 
+test('the default budget holds two exposures, which is what makes a return a hit', async () => {
+  // The pipeline writes ten results per exposure and the sampled map adds one,
+  // so two exposures rest on the slider are 21 entries. A budget below that
+  // makes moving the slider away and back re-run the most expensive fit on the
+  // page, which is what the default had been doing.
+  const db = name();
+  const cache = new IdbCache(db);
+  for (let index = 0; index < 21; index += 1) {
+    await cache.set(`stage-${index}`, { ok: true, result: { index } });
+  }
+
+  for (let index = 0; index < 21; index += 1) {
+    assert.ok(await cache.get(`stage-${index}`), `entry ${index} was evicted`);
+  }
+  await cache.close();
+});
+
+test('evicting a result drops its metadata, so the store cannot drift', async () => {
+  const db = name();
+  const cache = new IdbCache(db, undefined, { maxEntries: 2 });
+  await cache.set('a', { ok: true, result: { from: 'a' } });
+  await cache.set('b', { ok: true, result: { from: 'b' } });
+  await cache.set('c', { ok: true, result: { from: 'c' } });
+  await cache.close();
+
+  // Counted through the browser's own store, not through the class: metadata
+  // left behind for an evicted payload would keep a size on the books that no
+  // result accounts for, and the next trim would drop a live entry for it.
+  const opened = indexedDB.open(db);
+  const counts = await new Promise<Record<string, number>>((resolve, reject) => {
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const database = opened.result;
+      const tx = database.transaction(['results', 'meta'], 'readonly');
+      const results = tx.objectStore('results').count();
+      const meta = tx.objectStore('meta').count();
+      tx.oncomplete = () => resolve({ results: results.result, meta: meta.result });
+      tx.onerror = () => reject(tx.error);
+      database.close();
+    };
+  });
+
+  assert.equal(counts.results, 2);
+  assert.equal(counts.meta, 2, 'one metadata record per cached result, no more');
+});
+
 test('a budget too small to hold anything empties the store instead of failing', async () => {
   const cache = new IdbCache(name(), undefined, { maxEntries: 4, maxBytes: 0 });
   await cache.set('k', { ok: true, result: { lambda: new Float32Array(4) } });
