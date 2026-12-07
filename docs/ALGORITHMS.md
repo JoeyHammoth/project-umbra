@@ -294,29 +294,39 @@ nor the caption can regress unnoticed.
 
 The chain is kept per counts key for the session. The page's pipeline re-runs on
 every exposure change, so without that store a reader who moved the slider away
-and back would pay 12 s for a picture that was already on screen — the same
-counts under the same content key. Measured on the built page: sampling 3 600 s costs
-**10.2 s**, moving to 4 200 s costs **13.4 s** (its own chain, 7.7 s), and returning
-to 3 600 s costs **7.3 s** with the map kept and the original 9.9 s figure still
-quoted — the other stages re-run, the chain does not. What is kept is the map and
-the wait it cost,
-not a re-measured one, and the caption says when it was reused; the browser
-check changes the toy count after sampling and requires the map to come back
-marked as reused rather than re-run.
+and back would pay seconds for a picture that was already on screen — the same
+counts under the same content key. Measured on the built page by a probe that
+timestamps every worker post: sampling 3 600 s costs **10.7 s**, moving to 4 200 s
+costs **17.0 s** (its own chain, **8.7 s**, on counts the store had never seen),
+and returning to 3 600 s costs **2.5 s** with the map kept and the original
+10.7 s figure still quoted. What is kept is the map and the wait it cost, not a
+re-measured one, and the caption says when it was reused; the browser check
+changes the toy count after sampling and requires the map to come back marked as
+reused rather than re-run.
 
-**Where the 7.3 s of a return trip goes.** A probe that timestamps every worker
-post and every IndexedDB call (the built page, this machine) split a 4 200 → 3 600
-return of **7.7 s** into **5.4 s of worker time**, **1.2 s of cache eviction**,
-**0.7 s of cache writes**, and the balance in the commit and the repaint. Inside
-the worker time `UNCERTAINTY` is **4.40 s**, `MCMC` 0.38 s, the four assembly
-stages 0.38 s together and the four downstream ones 0.19 s — and all ten tasks
-were cache *misses*. The store keeps 16 entries, two exposures' pipelines write
-21, and eviction is oldest-first, so a return trip re-runs one `UNCERTAINTY` fit
-(a conjugate-gradient solve per voxel) rather than the 10 s chain. Once the store
-holds both exposures a third visit costs **2.6 s**, ten hits and 0.2 s of worker
-time; what is left there is ten structured-clone reads and the canvases. The
-eviction pass is the largest non-compute item: it calls `getAll()` after every
-write, re-reading every stored record, which is 1.2 s across ten writes.
+**Where a return trip went, and why it is now a cache hit.** A probe that
+timestamps every worker post and every IndexedDB call (the built page, this
+machine) split a 4 200 → 3 600 return of **8.1 s** into **5.9 s of worker time**,
+**1.0 s of cache eviction**, **0.7 s of cache writes**, and the balance in the
+commit and the repaint; inside the worker time `UNCERTAINTY` was **4.6 s** and all
+ten tasks were cache *misses*. The store kept 16 entries while two exposures need
+19 — `BUILD_SYSTEM` and `EXPECTED` are shared, so the second exposure adds ten
+results and the sampled map a further one — and eviction is oldest-first, so a
+return trip re-ran one `UNCERTAINTY` fit (a conjugate-gradient solve per voxel)
+rather than the 10 s chain.
+
+The budget is now **24**: two exposures' pipelines and the sampled map, with room
+for a third partial one. The same return then costs **2.5 s** — ten hits, 0.2 s
+of worker time and no eviction at all — and the return after that **2.3 s**. What
+is left is ten structured-clone reads and the canvases.
+
+The eviction pass no longer reads the payload store either. Age and size live in
+a separate `meta` store written in the same transaction as the result, so a trim
+scans a few dozen bytes per entry instead of deserialising every cached typed
+array on the thread that is painting. At the old 16-entry budget that cut the
+scans of the 8.1 s return from **990 ms to 362 ms** across ten writes, and those
+of the first 4 200 s move from **595 ms to 161 ms**; with the wider budget a
+two-exposure visit has nothing to trim, so what remains is the clones.
 
 **Verdict on the refit bootstrap: it stays, as the recorded negative result.** The
 question this issue kept open was whether the estimator should be deleted once
