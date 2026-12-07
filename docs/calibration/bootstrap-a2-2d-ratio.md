@@ -10,7 +10,7 @@ Counts are re-drawn from the fitted `λ̂` and the same solver refits each repli
 | Datasets | 30 |
 | Replicates each | 250 |
 | Seed | `0xd` |
-| Cost | 14.9 ms/replicate, 112.2 s total |
+| Cost | 41.2 ms/replicate, 311.7 s total |
 | Observable voxels | 641 of 1024 |
 | Fisher solve | 0 unresolved, worst residual 9.99e-7 |
 
@@ -76,12 +76,16 @@ So the bars would need to be **12.0×** wider for their own 68.27% claim to hold
 
 ## What a decision would need
 
-A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 14.9 ms each that is 0.6 min per dataset, and this report's 250 replicates give a ±6.3% interval on the spread.
+A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 41.2 ms each that is 1.7 min per dataset, and this report's 250 replicates give a ±6.3% interval on the spread.
 
 ## Verdict
 
 Coverage 0.084 with Wilson [0.081, 0.087]; nominal 0.6827 is outside the interval.
 
 <!-- bootstrap-verdict engine=a2 datasets=30 replicates=250 coverage=0.0837 low=0.0806 high=0.0868 contains_nominal=false -->
+
+The interval's *shape* is the second criterion: the three percentiles of `r` are within 10% of the half-normal's 0.500 / 0.674 / 1.000 when a σ map has the width it claims, so a map either clears that row or records by how much it misses. This one does not. The line below is what `tools/width-verdict.sh` reads.
+
+<!-- bootstrap-width-verdict engine=a2 p16=2.41 p50=8.07 p84=23.85 factor=11.96 width_ok=false -->
 
 Reproduced by `cargo run --release -p umbra-cli -- bootstrap --scene web/src/scenes/default.json --engine a2 --prior majoriser --datasets 30 --replicates 250 --seed 13 --report docs/calibration/bootstrap-a2-2d-ratio.md`.

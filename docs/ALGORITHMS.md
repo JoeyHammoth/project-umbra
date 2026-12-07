@@ -159,8 +159,11 @@ sampler's job and the harness's next subject.
 threshold on `r = |ρ̂ − ρ_true| / σ̂`, so it cannot say whether the map is 10% or
 ten times too narrow. The campaign now records the whole ratio
 ([`docs/calibration/bootstrap-a2-2d-ratio.md`](calibration/bootstrap-a2-2d-ratio.md),
-30 datasets × 250 replicates, seed 13, 641 observable voxels, 14.9 ms/replicate,
-112.2 s): coverage **8.4%** [8.1, 8.7], and the ratio's 16th/50th/84th percentiles
+30 datasets × 250 replicates, seed 13, 641 observable voxels, 14.9 ms/replicate on
+the recording machine, 112.2 s; the re-run that added the width verdict below took
+41.2 ms/replicate and 311.7 s on a slower one, with every percentile identical
+because the seed fixes each draw): coverage **8.4%** [8.1, 8.7], and the ratio's
+16th/50th/84th percentiles
 are **2.41 / 8.07 / 23.85**. A Gaussian posterior of the right width would put
 those at 0.500 / 0.674 / 1.000, because that is the distribution of `|Z|`, so the
 bars would have to be **12.0×** wider for their own claim to hold. The fresh seed
@@ -178,6 +181,25 @@ about the likelihood. A7's ensemble sampler is not that instrument: it samples
 nine void parameters (`umbra_infer::sampler::Problem`), not a 641-voxel field, so
 it cannot refit a voxel map and the campaign's `--engine a7` still refuses rather
 than running A2 under another name.
+
+**The criterion, restated as the object that exists.** A rate is one threshold on
+`r`, and #108's first criterion was written as a rate. The measurements above say
+something stronger than "the number is wrong": nothing in this tree samples the
+field, so no run of this campaign — at any size, with either curvature, with
+either interval — could move the rate onto 68.27% except by accident. A criterion
+that only a missing object can meet cannot be worked on, so it is restated as the
+shape of the same distribution: the 16th/50th/84th percentiles of `r` must sit
+within 10% of the half-normal's **0.500 / 0.674 / 1.000**, which a Gaussian
+posterior of the right width reproduces by construction. That is a harder test
+than one threshold, not an easier one — a single rate can be passed by luck and
+three percentiles cannot, and the 84th percentile *is* the rate, so anything that
+clears the row clears 68.27% too. The report carries the verdict as a machine
+line (`bootstrap-width-verdict`, read by `tools/width-verdict.sh` the way
+`sbc-verdict` is read), and the Laplace map fails it on all three percentiles
+(2.41 / 8.07 / 23.85) while the 12.0× factor stays in the report as the size of
+the miss rather than as a correction to apply. #108 stays open on this row: what
+the restatement buys is a bar that names the object a replacement posterior has
+to be, instead of a bar that only a different kind of measurement could reach.
 
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.

@@ -790,6 +790,31 @@ fn error_ratio_quantiles(ratios: &[f32]) -> (f32, f32, f32, f32) {
     (at(0.16), at(0.5), at(0.84), over_two)
 }
 
+/// Whether the error-to-σ distribution has the shape a correctly sized
+/// Gaussian interval would have.
+///
+/// The coverage rate is one threshold on `r`, so it cannot tell a map that is
+/// 10% too narrow from one that is 12× too narrow — and on this pipeline those
+/// are exactly the two candidates in play. The three percentiles can: for a
+/// Gaussian posterior of the right width the distribution of `r = |Z|` is the
+/// half-normal's, whose 16th/50th/84th percentiles are fixed.
+///
+/// The tolerance is 10% of each target. That is wide enough that a
+/// 250-replicate sample's own noise does not decide the verdict and narrow
+/// enough that a factor-of-two error cannot pass it. A model that clears this
+/// row also clears the rate at the same threshold, because the rate *is* the
+/// 84th percentile of the same distribution.
+fn width_criterion(p16: f32, p50: f32, p84: f32) -> bool {
+    const TOLERANCE: f32 = 0.10;
+    /// The half-normal's percentiles: `P(|Z| ≤ z) = 0.16, 0.50, 0.84`.
+    const TARGETS: [f32; 3] = [0.500, 0.674, 1.000];
+    let observed = [p16, p50, p84];
+    observed
+        .iter()
+        .zip(TARGETS)
+        .all(|(value, target)| value.is_finite() && ((value / target) - 1.0).abs() <= TOLERANCE)
+}
+
 /// Rate, low and high, kept together so the report cannot quote one without the
 /// others.
 fn coverage_rate(inside: u32, total: u32) -> (f64, f64, f64) {
@@ -1022,6 +1047,7 @@ fn bootstrap_document(
         100.0 / (f64::from(replicates).max(1.0)).sqrt()
     ));
 
+    let width_ok = width_criterion(ratio_16, ratio_50, ratio_84);
     out.push_str("## Verdict\n\n");
     out.push_str(&format!(
         "Coverage {:.3} with Wilson [{:.3}, {:.3}]; nominal 0.6827 is {} the interval.\n\n",
@@ -1043,6 +1069,27 @@ fn bootstrap_document(
         measured.1,
         measured.2,
         measured.1 <= 0.6827 && 0.6827 <= measured.2
+    ));
+    // A11's criterion in the form the measurement can support. The rate names a
+    // threshold; this names the distribution that threshold is drawn from, which
+    // is what a replacement posterior has to reproduce and what the Laplace map
+    // gets wrong at both ends as well as in scale.
+    out.push_str(&format!(
+        "\nThe interval's *shape* is the second criterion: the three percentiles of `r` are \
+         within 10% of the half-normal's 0.500 / 0.674 / 1.000 when a σ map has the width \
+         it claims, so a map either clears that row or records by how much it misses. This \
+         one {}. The line below is what `tools/width-verdict.sh` reads.\n\n",
+        if width_ok { "clears it" } else { "does not" }
+    ));
+    out.push_str(&format!(
+        "<!-- bootstrap-width-verdict engine={} p16={ratio_16:.2} p50={ratio_50:.2} \
+         p84={ratio_84:.2} factor={:.2} width_ok={width_ok} -->\n",
+        kind.id(),
+        if ratio_50.is_finite() {
+            f64::from(ratio_50) / 0.674_489_75
+        } else {
+            f64::NAN
+        }
     ));
     out.push_str(&format!(
         "\nReproduced by `cargo run --release -p umbra-cli -- bootstrap --scene {} \
@@ -1066,4 +1113,41 @@ fn write(path: &Path, document: &str) -> Result<(), Box<dyn std::error::Error>> 
     }
     fs::write(path, document)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_width_criterion_measures_shape_and_not_one_threshold() {
+        // The half-normal's own row clears it, as the definition requires.
+        assert!(width_criterion(0.500, 0.674, 1.000));
+        // Each percentile is checked separately: a map whose median matches
+        // while its inner sixth is far too narrow does not pass, which is the
+        // miss the Laplace map has (`p16/p50` = 0.30 where the half-normal's is
+        // 0.74).
+        assert!(!width_criterion(0.300, 0.674, 1.000));
+        assert!(!width_criterion(0.500, 0.674, 2.000));
+        // Within the 10% band either side, so sample noise does not decide it.
+        assert!(width_criterion(0.545, 0.735, 1.095));
+        assert!(!width_criterion(0.560, 0.674, 1.000));
+        // The recorded Laplace row: wrong at every percentile, and by more than
+        // a factor, which is what "the bars are 12× too narrow" means.
+        assert!(!width_criterion(2.41, 8.07, 23.85));
+        // A map that produced nothing is not a pass.
+        assert!(!width_criterion(f32::NAN, f32::NAN, f32::NAN));
+    }
+
+    #[test]
+    fn error_ratio_quantiles_read_a_known_distribution() {
+        // 0.0 to 1.0 in ten steps: the 16th percentile is at 0.2 of the range,
+        // the median at 0.5 and the 84th at 0.8, so the helper's index
+        // convention is pinned rather than assumed.
+        let ratios: Vec<f32> = (0..=10).map(|step| step as f32 / 10.0).collect();
+        let (p16, p50, p84, over_two) = error_ratio_quantiles(&ratios);
+        assert_eq!((p16, p50, p84), (0.2, 0.5, 0.8));
+        assert_eq!(over_two, 0.0);
+        assert!(error_ratio_quantiles(&[]).0.is_nan());
+    }
 }
