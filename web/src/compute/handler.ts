@@ -153,6 +153,30 @@ export interface ComputeCore {
     u0: number,
   ): LeeCalibrationOut;
   /**
+   * The sequential test over stored counts: the running ratio, one entry per
+   * exposure window, plus the band it was tested against.
+   */
+  sprt(
+    countsKey: string,
+    scalesVoxels: number[],
+    windows: number,
+  ): {
+    llr: Float32Array;
+    upper: number;
+    lower: number;
+    /**
+     * `undefined` at the boundary, because a wasm `Option<u32>` getter comes back
+     * absent rather than null; the handler normalises it to the protocol's
+     * `null`.
+     */
+    stoppedAt?: number;
+    crossing: string;
+    windowS: number;
+    windows: number;
+    voxel: number;
+    alpha: number;
+  };
+  /**
    * A12's event sample. The tracks are packed, so the stride is part of the
    * result rather than a constant the renderer assumes.
    */
@@ -475,6 +499,39 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             eulerStderr: outcome.eulerStderr,
           },
           transfer: [transferable(globalPValues)],
+        };
+      }
+      case 'SPRT': {
+        const payload = request.payload as PayloadOf<'SPRT'>;
+        const outcome = core.sprt(
+          payload.countsKey,
+          payload.scalesVoxels,
+          payload.windows,
+        );
+        // Read once: a wasm getter converts the vector on every call, and the
+        // transfer list has to name the buffer actually handed over.
+        const llr = outcome.llr;
+        const crossing = outcome.crossing;
+        if (crossing !== 'upper' && crossing !== 'lower' && crossing !== 'none') {
+          throw new Error(
+            `the sequential trace reported crossing \"${crossing}\", which is not a boundary`,
+          );
+        }
+        return {
+          id,
+          type: 'result',
+          result: {
+            llr,
+            upper: outcome.upper,
+            lower: outcome.lower,
+            stoppedAt: outcome.stoppedAt ?? null,
+            crossing,
+            windowS: outcome.windowS,
+            windows: outcome.windows,
+            voxel: outcome.voxel,
+            alpha: outcome.alpha,
+          },
+          transfer: [transferable(llr)],
         };
       }
       case 'EVENT_MC': {

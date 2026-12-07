@@ -18,6 +18,7 @@ export type TaskKind =
   | 'UNCERTAINTY'
   | 'SCAN'
   | 'LEE_CALIB'
+  | 'SPRT'
   | 'MCMC'
   | 'DESIGN'
   | 'PSF'
@@ -94,6 +95,12 @@ export interface Payloads {
    * the same counts, bank and λ⁰ as the scan it corrects.
    */
   LEE_CALIB: { countsKey: string; scalesVoxels: number[]; toys: number; u0: number };
+  /**
+   * The sequential test over stored counts. The alternative is the scan's own
+   * peak, so the caller sends the bank rather than a candidate; `windows` is how
+   * many exposure slices the trace has.
+   */
+  SPRT: { countsKey: string; scalesVoxels: number[]; windows: number };
   MCMC: { countsKey: string; prior: VoidPriorSpec; walkers: number; steps: number };
   DESIGN: { sceneKey: string; candidateCount: number; kappa: number };
   PSF: { systemKey: string; voxel: number };
@@ -194,6 +201,24 @@ export interface Results {
      */
     eulerStderr: number;
   };
+  /**
+   * The running log-likelihood ratio, one `llr` per exposure window, with the
+   * Wald band it was tested against. A stopped trace ends on the boundary it
+   * names; `stoppedAt` is `null` when the stream ran out of windows inside the
+   * band, which is undecided rather than a null result.
+   */
+  SPRT: {
+    llr: ArrayBufferView;
+    upper: number;
+    lower: number;
+    stoppedAt: number | null;
+    crossing: 'upper' | 'lower' | 'none';
+    windowS: number;
+    windows: number;
+    /** Template centre the alternative sits at, from the same scan. */
+    voxel: number;
+    alpha: number;
+  };
   MCMC: {
     /** Post-burn-in samples, nine values each: centre, semi-axes, angles. */
     samples: ArrayBufferView;
@@ -270,6 +295,7 @@ export const PIPELINE_STAGES: ReadonlyArray<{ kind: TaskKind; detail: string }> 
   { kind: 'UNCERTAINTY', detail: 'Per-voxel Laplace σ for a finished fit' },
   { kind: 'SCAN', detail: 'Multi-scale template scan with nuisance profiling' },
   { kind: 'LEE_CALIB', detail: 'Look-elsewhere correction (MC + Euler characteristic)' },
+  { kind: 'SPRT', detail: 'Sequential log-likelihood ratio with Wald boundaries (A8)' },
   { kind: 'MCMC', detail: 'Parametric ellipse posterior (A7), gated on split-R̂' },
   { kind: 'DESIGN', detail: 'Asimov utility map and greedy next-detector order' },
   { kind: 'PSF', detail: 'Fisher sensitivity, local PSF and coverage rose' },

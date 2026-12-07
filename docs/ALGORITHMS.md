@@ -12,7 +12,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A5 | Plug-and-play with a learned denoiser (ONNX) | `umbra-recon` + web worker | not started (stretch) |
 | A6 ★ | Profile-likelihood scan, Asimov, Euler-characteristic LEE | `umbra-stats` | `scan` + `refine_lrt` implemented; the LEE calibration is #15 |
 | A7 ★ | Parametric Bayesian void inversion: analytic chords, MCMC, nested sampling | `umbra-infer` | chords, ensemble sampler and slice-sampling nested evidence implemented |
-| A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast |
+| A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast; the trace crosses the wasm boundary as one `Float32Array` (`SPRT`) and the page draws it |
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | pose oracle, greedy plan and worst-case rule; 500 candidates in 0.80 s |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, inverse-iteration modes, coverage roses | `umbra-vis` | all five views implemented and tested; PSF < 50 ms/voxel |
 | A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; both maps cross the wasm boundary (`UNCERTAINTY` with `replicates`), and the page reports their disagreement; the recorded campaign says the bars are too narrow (see §A11) |

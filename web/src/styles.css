@@ -286,6 +286,52 @@ ol.stages li {
   font-variant-numeric: tabular-nums;
 }
 
+/* A8's trace, drawn against the band rather than against its own range: the
+   boundaries are the frame, so a quiet stream reads as quiet. */
+.timeline {
+  margin: 1.5rem 0 0;
+}
+
+.timeline svg {
+  display: block;
+  width: 100%;
+  max-width: 44rem;
+  height: auto;
+  color: var(--muted);
+}
+
+/* The band the test used. Dashed, because the boundaries are a promise about a
+   rate rather than a line the data drew. */
+.srt-upper,
+.srt-lower {
+  stroke: var(--muted);
+  stroke-dasharray: 4 4;
+  stroke-width: 1;
+}
+
+/* Zero evidence, which is where every trace starts. */
+.srt-zero {
+  stroke: var(--muted);
+  stroke-opacity: 0.4;
+  stroke-width: 1;
+}
+
+.srt-trace {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.srt-stop {
+  fill: var(--ink);
+}
+
+.timeline text {
+  fill: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 footer {
   margin-top: 3rem;
   color: var(--muted);

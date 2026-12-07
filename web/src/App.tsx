@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { DensityView } from './DensityView';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
+import { Timeline } from './Timeline';
 
 // three.js is a lazily imported chunk: it is only needed once the event sample
 // exists, and the landing route's payload budget should not pay for it.
@@ -121,6 +122,18 @@ type BuildState =
         logBayesFactor: number | null;
         /** Round trip of the task, including the nested evidence run. */
         ms: number;
+      };
+      /** A8's sequential trace for the scan's peak. */
+      timeline: {
+        llr: Float32Array;
+        upper: number;
+        lower: number;
+        stoppedAt: number | null;
+        crossing: 'upper' | 'lower' | 'none';
+        windowS: number;
+        windows: number;
+        voxel: number;
+        alpha: number;
       };
       /** A12's event sample: individuals, not counts. */
       rain: {
@@ -459,6 +472,20 @@ export function App() {
         });
         const leeMs = performance.now() - leeStarted;
 
+        // A8 asks the sequential question of the same counts, and it asks it
+        // about the peak `SCAN` just found: the alternative is that template at
+        // the amplitude the scan fitted, so only the bank is sent. Twenty-four
+        // windows shape a path a reader can see and cost one walk over the
+        // counts; the counts themselves are split, not re-simulated.
+        const srtPayload = { countsKey, scalesVoxels: [1, 2], windows: 24 };
+        const srt = await submit({
+          id: crypto.randomUUID(),
+          kind: 'SPRT',
+          key: await contentKey('SPRT', srtPayload),
+          priority: 1,
+          payload: srtPayload,
+        });
+
         // A12: the events the counts are a summary of. This is the only stage
         // whose result is a picture of individual muons rather than a field, and
         // its tracks arrive packed in one buffer.
@@ -506,6 +533,17 @@ export function App() {
               samples: (mcmc.samples as Float32Array).length / 9,
               logBayesFactor: (mcmc.logBayesFactor as number | null | undefined) ?? null,
               ms: mcmcMs,
+            },
+            timeline: {
+              llr: srt.llr as Float32Array,
+              upper: srt.upper as number,
+              lower: srt.lower as number,
+              stoppedAt: (srt.stoppedAt as number | null | undefined) ?? null,
+              crossing: srt.crossing as 'upper' | 'lower' | 'none',
+              windowS: srt.windowS as number,
+              windows: srt.windows as number,
+              voxel: srt.voxel as number,
+              alpha: srt.alpha as number,
             },
             rain: {
               tracks: rain.tracks as Float32Array,
@@ -708,6 +746,19 @@ export function App() {
             The {shown.lee.toys} toys took {Math.round(shown.lee.ms)} ms here, round trip.
           </p>
         ) : null}
+        {shown?.timeline.llr.length ? (
+          <Timeline
+            llr={shown.timeline.llr}
+            upper={shown.timeline.upper}
+            lower={shown.timeline.lower}
+            stoppedAt={shown.timeline.stoppedAt}
+            crossing={shown.timeline.crossing}
+            windowS={shown.timeline.windowS}
+            windows={shown.timeline.windows}
+            voxel={shown.timeline.voxel}
+            alpha={shown.timeline.alpha}
+          />
+        ) : null}
         {recordedVerdict ? (
           <p
             className="detail"
@@ -829,11 +880,13 @@ export function App() {
       <section aria-labelledby="status">
         <h2 id="status">Pipeline</h2>
         <p>
-          The stages below share one protocol. Those past <code>SCAN</code>{' '}
-          are not wired yet — the scaffold exists so the store, the renderer and
-          the remaining statistics can be built against a fixed contract. Both
-          fields above are drawn from typed arrays the worker transferred: the
-          reconstruction, and the scan's <code>Z</code> beside it.
+          The stages below share one protocol. Everything from{' '}
+          <code>BUILD_SYSTEM</code> to <code>SPRT</code> runs on this page;{' '}
+          <code>DESIGN</code>, <code>PSF</code> and <code>LOAD_TABLES</code> answer
+          with a coded “unimplemented” rather than a plausible number. Every
+          figure above is drawn from typed arrays the worker transferred: the
+          reconstruction, the scan's <code>Z</code> beside it, and the sequential
+          trace's ratio as one array.
         </p>
         <ol className="stages">
           {PIPELINE_STAGES.map((stage) => (

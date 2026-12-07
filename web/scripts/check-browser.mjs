@@ -55,8 +55,8 @@ const EXPECTED = {
   voxel: 529,
   peakAlpha: 1.0,
   // One per completed stage: BUILD_SYSTEM, EXPECTED, SIMULATE, RECON,
-  // UNCERTAINTY, SCAN, MCMC, LEE_CALIB, EVENT_MC.
-  records: 9,
+  // UNCERTAINTY, SCAN, SPRT, MCMC, LEE_CALIB, EVENT_MC.
+  records: 10,
   /** Toys the page's look-elsewhere calibration runs; see `LEE_TOYS` in App. */
   leeToys: 200,
   // Every voxel of a 32 x 32 grid carries a value, so every pixel is painted.
@@ -799,6 +799,75 @@ async function main() {
       );
     }
 
+    // A8's trace is a fourth kind of result: one ratio per exposure window, and
+    // a band. It has to arrive as a drawn path, not a paragraph, and its last
+    // point has to be on the boundary the card names — a trace that stopped
+    // inside the band would report a decision it never reached.
+    const srt = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const svg = document.querySelector('[data-testid="timeline"]');
+        if (!svg) return { found: false };
+        const d = svg.querySelector('path.srt-trace')?.getAttribute('d') ?? '';
+        return {
+          found: true,
+          points: (d.match(/[ML]/g) ?? []).length,
+          windows: Number(svg.dataset.windows),
+          stoppedAt: svg.dataset.stoppedAt,
+          crossing: svg.dataset.crossing,
+          upper: Number(svg.dataset.upper),
+          lower: Number(svg.dataset.lower),
+          final: Number(svg.dataset.final),
+          label: svg.getAttribute('aria-label') ?? '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const trace = srt.result?.result?.value;
+    if (!trace?.found) {
+      throw new Error('the page has no sequential trace\n' + diagnostics(client, logLines));
+    }
+    if (trace.points !== trace.windows) {
+      throw new Error(
+        `the trace has ${String(trace.points)} points for ${String(trace.windows)} windows`,
+      );
+    }
+    if (!(trace.windows >= 2 && trace.windows <= 24)) {
+      throw new Error(`the trace consumed ${String(trace.windows)} of 24 windows`);
+    }
+    if (!(trace.upper > trace.lower)) {
+      throw new Error(
+        `the band is empty: A = ${String(trace.upper)}, B = ${String(trace.lower)}`,
+      );
+    }
+    // The decision and the path must agree with each other.
+    if (trace.crossing === 'upper') {
+      if (!(trace.final >= trace.upper)) {
+        throw new Error(`the trace claims A = ${trace.upper} but ends at ${trace.final}`);
+      }
+      if (Number(trace.stoppedAt) !== trace.windows - 1) {
+        throw new Error(`the trace ends at ${trace.stoppedAt}, not at its last window`);
+      }
+    } else if (trace.crossing === 'lower') {
+      if (!(trace.final <= trace.lower)) {
+        throw new Error(`the trace claims B = ${trace.lower} but ends at ${trace.final}`);
+      }
+      if (Number(trace.stoppedAt) !== trace.windows - 1) {
+        throw new Error(`the trace ends at ${trace.stoppedAt}, not at its last window`);
+      }
+    } else if (trace.crossing === 'none') {
+      if (trace.stoppedAt !== '') {
+        throw new Error(`an undecided trace reports a crossing at ${trace.stoppedAt}`);
+      }
+      if (!(trace.final > trace.lower && trace.final < trace.upper)) {
+        throw new Error(`an undecided trace ends outside the band at ${trace.final}`);
+      }
+    } else {
+      throw new Error(`the trace crosses ${JSON.stringify(trace.crossing)}`);
+    }
+    if (!trace.label.includes('sequential log-likelihood ratio')) {
+      throw new Error(`the trace's label does not say what it is: ${trace.label}`);
+    }
+
     // The window is a control, not a caption. Moving both sliders to the full
     // positive range must change the pixels: a slider wired only to the legend
     // would leave this canvas identical and read as working.
@@ -1194,7 +1263,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
