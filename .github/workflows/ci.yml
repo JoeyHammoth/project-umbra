@@ -22,6 +22,10 @@ on:
         description: 'Set by the campaign when it dispatches its own confirmation'
         required: false
         default: 'false'
+      posterior_only:
+        description: 'Run only the field posterior campaign (skips LEE and SBC)'
+        required: false
+        default: 'false'
   # The calibration campaign is 10⁴ full-size scans; its numbers only move when
   # the scan or the estimator does, so it runs weekly rather than per PR.
   schedule:
@@ -198,7 +202,7 @@ jobs:
   # agreement with the Monte Carlo tail, and the seeds that produced both.
   lee-calibration:
     name: LEE calibration campaign
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: (github.event_name == 'workflow_dispatch' && github.event.inputs.posterior_only != 'true') || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     # The campaign acts on its own verdict: it may dispatch a confirmation run and
     # it may open an issue when the verdict moves. Both grants are scoped here, so
@@ -354,7 +358,7 @@ jobs:
   # ranks, so its 1% KS test is no weaker against the failure being looked for.
   sbc-calibration:
     name: SBC calibration (shard ${{ matrix.shard }})
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: (github.event_name == 'workflow_dispatch' && github.event.inputs.posterior_only != 'true') || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -474,8 +478,8 @@ jobs:
     name: Field posterior calibration
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    # 3 datasets × 3 chains at 12.5 s/chain is about 112 s on the machine that
-    # recorded the row; a runner is slower and the release build dominates.
+    # 3 datasets × 3 chains is a few minutes at the recorded cost; a runner is
+    # slower and the release build dominates.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -530,10 +534,11 @@ jobs:
           FITS: ${{ steps.verdict.outputs.fits }}
           MIXED: ${{ steps.verdict.outputs.mixed }}
           CONTAINS: ${{ steps.verdict.outputs.contains_nominal }}
+          WIDTH: ${{ steps.verdict.outputs.width_ok }}
         run: |
           set -euo pipefail
           bash tools/posterior-compare.sh docs/calibration/posterior-recorded.txt \
-            "$MODEL" "$DATASETS" "$FITS" "$MIXED" "$CONTAINS" >> "$GITHUB_OUTPUT"
+            "$MODEL" "$DATASETS" "$FITS" "$MIXED" "$CONTAINS" "$WIDTH" >> "$GITHUB_OUTPUT"
 
       # A row that moved is the one thing this campaign exists to say, so it says
       # it where someone will see it rather than only in a log and an artifact.
@@ -551,12 +556,13 @@ jobs:
           FITS: ${{ steps.verdict.outputs.fits }}
           MIXED: ${{ steps.verdict.outputs.mixed }}
           CONTAINS: ${{ steps.verdict.outputs.contains_nominal }}
+          WIDTH: ${{ steps.verdict.outputs.width_ok }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           title="A11's posterior row moved for model $MODEL"
-          body=$(printf 'The field posterior campaign for `%s` now reports `fits=%s mixed=%s contains_nominal=%s`: coverage %s, median split-R̂ %s, NLL excess %s nats, and the row `r` p16/p50/p84 = %s / %s / %s.\n\nRun: %s\n\nIf the movement is real, move the `model=%s` line in `docs/calibration/posterior-recorded.txt`, the `r` reference in `tools/width-verdict.sh` and §A11 of `docs/ALGORITHMS.md` with the report this run produced — or say here why it is not.\n' \
-            "$MODEL" "$FITS" "$MIXED" "$CONTAINS" "$COVERAGE" "$RHAT" "$NLL" "$P16" "$P50" "$P84" "$RUN_URL" "$MODEL")
+          body=$(printf 'The field posterior campaign for `%s` now reports `fits=%s mixed=%s contains_nominal=%s width_ok=%s`: coverage %s, median split-R̂ %s, NLL excess %s nats, and the row `r` p16/p50/p84 = %s / %s / %s.\n\nRun: %s\n\nIf the movement is real, move the `model=%s` line in `docs/calibration/posterior-recorded.txt`, the `r` reference in `tools/width-verdict.sh` and §A11 of `docs/ALGORITHMS.md` with the report this run produced, or say here why it is not.\n' \
+            "$MODEL" "$FITS" "$MIXED" "$CONTAINS" "$WIDTH" "$COVERAGE" "$RHAT" "$NLL" "$P16" "$P50" "$P84" "$RUN_URL" "$MODEL")
           existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"

@@ -38,7 +38,7 @@ use umbra_stats::bootstrap::{bootstrap_sigma, coverage, wilson};
 use umbra_stats::laplace::{poisson_laplace, LaplaceConfig, PoissonProblem, SigmaMap, Uncertainty};
 use umbra_stats::posterior::{
     sample as sample_field, sample_from as sample_field_from, split_r_hat, FieldPrior,
-    FieldProblem, HmcConfig,
+    FieldProblem, HmcConfig, SampledSigma,
 };
 use umbra_stats::sbc::{run as run_sbc, Engine, SbcConfig, SbcReport};
 
@@ -1273,7 +1273,10 @@ fn posterior_document(
          asked to reproduce these three numbers, because they are what a correct posterior on \
          this prior produces. The Gaussian column is the half-normal — what a Gaussian \
          posterior would give — and it is recorded to say by how much this model is not one, \
-         not as a bar the sampler failed.\n\n",
+         not as a bar the sampler failed. The map these numbers describe is \
+         `umbra_stats::posterior::SampledSigma` — per-voxel σ and the 16–84th interval read \
+         off the chain — and the `sampled-width-verdict` line at the end of this report \
+         measures that map against the row below.\n\n",
     );
     out.push_str("| | sampled posterior | Gaussian reference |\n|---|---|---|\n");
     out.push_str(&format!("| 16th of `r` | {:.3} | 0.500 |\n", ratio.0));
@@ -1358,6 +1361,23 @@ fn posterior_document(
              That is not hypothetical — at 2 000 trajectories this campaign records `R̂` \
              1.000 with the fit 4 700 nats worse than the truth's, which is why the fit is a \
              gate and not a comment."
+        }
+    ));
+    // The map itself, measured against the row the criterion is stated against.
+    // The reference is the recorded constant rather than this run's own numbers,
+    // so a sampler or a map that drifted shows up here instead of the run being
+    // compared with itself.
+    let map_ok = width_against([ratio.0, ratio.1, ratio.2], SAMPLED_WIDTH_REFERENCE);
+    out.push_str(&format!(
+        "\n<!-- sampled-width-verdict engine=sampled ref=sampled p16={:.3} p50={:.3} \
+         p84={:.3} factor={:.2} width_ok={map_ok} -->\n",
+        ratio.0,
+        ratio.1,
+        ratio.2,
+        if ratio.1.is_finite() {
+            f64::from(ratio.1) / f64::from(SAMPLED_WIDTH_REFERENCE[1])
+        } else {
+            f64::NAN
         }
     ));
     out.push_str(&format!(
@@ -1523,14 +1543,17 @@ pub fn posterior(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             unmixed += 1;
         }
 
-        let (lower, upper) = left.interval();
+        // The map #108 asks for, built from the chain: coverage and the width
+        // row are both read off it, so the campaign measures the object a caller
+        // would use rather than a second summary of the same draws.
+        let marginal = SampledSigma::from_chain(&left);
         for voxel in &mask {
             total += 1;
-            if lower[*voxel] <= truth[*voxel] && truth[*voxel] <= upper[*voxel] {
+            if marginal.covers(*voxel, truth[*voxel]) {
                 covered += 1;
             }
         }
-        let sigma = left.sigma();
+        let sigma = &marginal.sigma;
         let sampled_mean = left.mean();
         // Does the chain sit where the data want it to? The Poisson NLL is the
         // test: a sampled field far from the data-consistent region shows a

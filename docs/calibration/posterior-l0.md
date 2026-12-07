@@ -11,7 +11,7 @@ The Laplace map is the curvature of the posterior at an estimate. This campaign 
 | Datasets | 3 |
 | Draws per voxel | 2000 |
 | Seed | `0xb` |
-| Cost | 112.3 s total |
+| Cost | 138.1 s total |
 | Voxels | 641 observable of 1024 |
 
 ## Does the chain mix?
@@ -41,7 +41,7 @@ Coverage is the criterion; this row is the diagnosis. `σ` averaged over the obs
 
 ### The row the criterion is stated against
 
-Each observable voxel contributes `r = |mean − truth| / σ`. This table is the reference #108's first criterion is stated against: the bootstrap's own `r` row is asked to reproduce these three numbers, because they are what a correct posterior on this prior produces. The Gaussian column is the half-normal — what a Gaussian posterior would give — and it is recorded to say by how much this model is not one, not as a bar the sampler failed.
+Each observable voxel contributes `r = |mean − truth| / σ`. This table is the reference #108's first criterion is stated against: the bootstrap's own `r` row is asked to reproduce these three numbers, because they are what a correct posterior on this prior produces. The Gaussian column is the half-normal — what a Gaussian posterior would give — and it is recorded to say by how much this model is not one, not as a bar the sampler failed. The map these numbers describe is `umbra_stats::posterior::SampledSigma` — per-voxel σ and the 16–84th interval read off the chain — and the `sampled-width-verdict` line at the end of this report measures that map against the row below.
 
 | | sampled posterior | Gaussian reference |
 |---|---|---|
@@ -69,6 +69,8 @@ Sampled coverage 0.690 with Wilson [0.669, 0.710] — 68.27% is inside it; media
 
 The sampled mean's Poisson NLL differs from the truth's by -2.3 nats, at mean optical depth 4369.10 against the truth's 4367.30. So the chains agree about the posterior and not merely about their starting point.
 
+
+<!-- sampled-width-verdict engine=sampled ref=sampled p16=0.191 p50=0.669 p84=1.370 factor=1.00 width_ok=true -->
 <!-- posterior-verdict model=l0 beta=1000 datasets=3 coverage=0.6895 low=0.6685 high=0.7098 contains_nominal=true rhat=1.000 nll_excess=-2.3 tau=4369.10 tau_truth=4367.30 fits=true mixed=true width_p16=0.191 width_p50=0.669 width_p84=1.370 gaussian_ok=false -->
 
 Reproduced by `cargo run --release -p umbra-cli -- posterior --scene web/src/scenes/default.json --datasets 3 --steps 6000 --leapfrogs 12 --warmup 1000 --thin 3 --beta 1000 --seed 11 --report docs/calibration/posterior-l0.md`.

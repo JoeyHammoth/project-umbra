@@ -285,6 +285,61 @@ impl Chain {
     }
 }
 
+/// The sampled marginal as a map: each voxel's σ and its central 68.27%
+/// interval, read off a chain.
+///
+/// This is the object A11's width criterion is measured on, and the map a caller
+/// that has a chain can use in place of [`crate::laplace`]'s local Gaussian
+/// answer. The two differ in exactly the way the campaigns measured: the Laplace
+/// map is the curvature of the likelihood at an estimate, this one is the width
+/// the posterior actually has, asymmetric wherever the marginal is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledSigma {
+    /// Standard deviation of each voxel's marginal, in g cm⁻³.
+    pub sigma: Vec<f32>,
+    /// 15.87th percentile of each voxel's marginal, in g cm⁻³.
+    pub lower: Vec<f32>,
+    /// 84.13th percentile of each voxel's marginal, in g cm⁻³.
+    pub upper: Vec<f32>,
+    /// Voxels whose marginal did not move at all. Reported rather than given a
+    /// bar: a frozen voxel is not a voxel known exactly.
+    pub frozen: usize,
+}
+
+impl SampledSigma {
+    /// Reads the map off one chain.
+    pub fn from_chain(chain: &Chain) -> Self {
+        let sigma = chain.sigma();
+        let (lower, upper) = chain.interval();
+        let frozen = sigma.iter().filter(|value| **value <= 0.0).count();
+        Self {
+            sigma,
+            lower,
+            upper,
+            frozen,
+        }
+    }
+
+    /// Voxels in the map.
+    pub fn len(&self) -> usize {
+        self.sigma.len()
+    }
+
+    /// Whether the map has no voxels at all.
+    pub fn is_empty(&self) -> bool {
+        self.sigma.is_empty()
+    }
+
+    /// Whether the central 68.27% interval of one voxel holds `truth`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `voxel` is out of range.
+    pub fn covers(&self, voxel: usize, truth: f32) -> bool {
+        self.lower[voxel] <= truth && truth <= self.upper[voxel]
+    }
+}
+
 /// Linearly interpolated quantile of a sorted column.
 fn quantile(sorted: &[f64], fraction: f64) -> f32 {
     if sorted.is_empty() {

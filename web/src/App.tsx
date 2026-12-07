@@ -65,7 +65,7 @@ const BOOTSTRAP_REPLICATES = 16;
  * seed 0xb, 641 observable voxels.
  *
  * These are shown *beside* the bars rather than used as them, and that is a
- * measured decision. A chain that fits the data costs 12.5 s here, and a
+ * measured decision. A chain that fits the data costs tens of seconds, and a
  * card-sized budget cannot be substituted: the campaign records 400 trajectories
  * with `R̂` 1.000 while the sampled mean fits 5 900 nats worse than the truth,
  * and 2 000 still missing it by 4 700 — two chains can agree with each other in
@@ -80,7 +80,6 @@ const SAMPLED_POSTERIOR = {
   p16: 0.191,
   p50: 0.669,
   p84: 1.37,
-  secondsPerChain: 12.5,
 } as const;
 
 /** Midpoint of one axis' flattened `[min, max]` interval. */
@@ -691,7 +690,7 @@ export function App() {
               data-coverage={SAMPLED_POSTERIOR.coverage}
               data-p50={SAMPLED_POSTERIOR.p50}
             >
-              {`The exact posterior on this scene — HMC on the same potential, 3 datasets at ${SAMPLED_POSTERIOR.secondsPerChain.toFixed(1)} s/chain — covers at ${(SAMPLED_POSTERIOR.coverage * 100).toFixed(1)}% [${(SAMPLED_POSTERIOR.low * 100).toFixed(1)}, ${(SAMPLED_POSTERIOR.high * 100).toFixed(1)}] and puts r's 16th/50th/84th percentiles at ${SAMPLED_POSTERIOR.p16.toFixed(3)} / ${SAMPLED_POSTERIOR.p50.toFixed(3)} / ${SAMPLED_POSTERIOR.p84.toFixed(3)}, where a Gaussian posterior would need 0.500 / 0.674 / 1.000. The bars stay the local approximation because a chain that fits costs seconds per voxel field, and a short one is confidently wrong; docs/calibration/posterior-l0.md records the row. `}
+              {`The exact posterior on this scene — HMC on the same potential, 3 datasets, tens of seconds per chain — covers at ${(SAMPLED_POSTERIOR.coverage * 100).toFixed(1)}% [${(SAMPLED_POSTERIOR.low * 100).toFixed(1)}, ${(SAMPLED_POSTERIOR.high * 100).toFixed(1)}] and puts r's 16th/50th/84th percentiles at ${SAMPLED_POSTERIOR.p16.toFixed(3)} / ${SAMPLED_POSTERIOR.p50.toFixed(3)} / ${SAMPLED_POSTERIOR.p84.toFixed(3)}, where a Gaussian posterior would need 0.500 / 0.674 / 1.000. The bars stay the local approximation because a chain that fits costs seconds per voxel field, and a short one is confidently wrong; docs/calibration/posterior-l0.md records the row. `}
             </span>
             {shown.bootstrap.replicates === 0 ? (
               <button
