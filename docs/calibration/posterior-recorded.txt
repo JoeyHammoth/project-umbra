@@ -5,8 +5,10 @@
 # row trustworthy enough to be the bootstrap's reference: the chain found the
 # posterior (the fit is not materially worse than the truth's), it converged on
 # every dataset, and its own intervals hold 68.27% of the coverage they claim.
-# The width row itself is not compared — a campaign that moves it is already an
-# issue for whoever reads the report.
+# `width_ok` is the criterion itself: whether the sampled map still reproduces
+# the recorded row within 10%. The reference is a constant, so a drift means the
+# sampler or the map's construction moved — which is what this job exists to
+# notice, not a new physical result.
 #
 # Within a model, a run is comparable only when it used at least as many
 # datasets as the record.
@@ -19,4 +21,4 @@
 # 68.27%; median split-R̂ 1.000 with no dataset above 1.1; the sampled mean's
 # Poisson NLL is 2.3 nats better than the truth's. The row it publishes,
 # 0.191 / 0.669 / 1.370, is #108's first criterion.
-gates model=l0 datasets=3 fits=true mixed=true contains_nominal=true gaussian_ok=false width_p16=0.191 width_p50=0.669 width_p84=1.370
+gates model=l0 datasets=3 fits=true mixed=true contains_nominal=true width_ok=true gaussian_ok=false width_p16=0.191 width_p50=0.669 width_p84=1.370

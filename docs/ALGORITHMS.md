@@ -216,7 +216,7 @@ difference of its own gradient at every site including the Huber kink, and
 against the closed-form quartiles of the box with no data and no penalty. `umbra
 posterior` runs it on the campaign's scene
 ([`docs/calibration/posterior-l0.md`](calibration/posterior-l0.md), 3 datasets ×
-2 000 draws per voxel, 12.5 s/chain on the machine that last regenerated it).
+2 000 draws per voxel, tens of seconds a chain).
 
 On the seven points of that report: coverage **69.0%** [66.9, 70.1] with 68.27%
 inside it, split-`R̂` **1.000**, acceptance 0.86, and a sampled mean whose Poisson
@@ -238,7 +238,20 @@ sampler buys is the row the criterion is now stated against: **0.191 / 0.669 /
 1.370**, computed from the exact posterior rather than from an estimate. The
 bootstrap misses that row by 12.6×, 12.1× and 17.4× at 2.41 / 8.07 / 23.85, so the
 criterion is now about a reference that exists and a σ map that can be asked to
-reproduce it; the bootstrap cannot, and #108 stays open on that.
+reproduce it.
+
+The map itself is now that object. `umbra_stats::posterior::SampledSigma` reads
+per-voxel σ and the 16–84th interval off a chain, and the posterior campaign
+computes its coverage and its `r` row *through* that map rather than through two
+ad-hoc arrays, so the thing a caller gets and the thing the criterion measures
+are the same. The report's `sampled-width-verdict` line reads
+**0.191 / 0.669 / 1.370, factor 1.00, `width_ok=true`**, and the recorded row is
+a constant in the campaign rather than that run's own numbers — so the check is
+that a fresh sample reproduces the row, not that a number equals itself. That
+closes #108's criterion 1 on the sampled marginal. The refit bootstrap stays in
+the tree and in its report as the estimator that misses the row by 12.6×, 12.1×
+and 17.4×; what changed is which map the criterion is satisfied by, not the
+measurement that the other one fails.
 
 Two things had to be right before that could be read at all, and both are now
 measured rather than assumed. Convergence: at 400 trajectories the same campaign
@@ -252,7 +265,7 @@ constrain anything. The campaign reports the depth beside the fit for that reaso
 
 **What the card ships, and why it is still Laplace.** The exact posterior is a
 campaign instrument, not a per-card computation, and that is a measured decision
-rather than a cost guess. A chain that fits this scene costs **12.5 s**, and the
+rather than a cost guess. A chain that fits this scene costs **tens of seconds**, and the
 mixing record above says a card-sized budget cannot be substituted: at 400
 trajectories `R̂` reads 1.000 while the sampled mean fits **5 900 nats worse**
 than the truth, and 2 000 still miss it by 4 700 — two chains that share a start,
@@ -263,7 +276,11 @@ So the card keeps the Laplace bars, which are instant, and states the sampled ro
 beside them: coverage **69.0% [66.9, 70.1]** and `r` at **0.191 / 0.669 / 1.370**,
 with `docs/calibration/posterior-l0.md` cited in the caption. The bars are then an
 approximation with a known distance from the object they approximate, rather than
-an interval whose quality is only in a paper.
+an interval whose quality is only in a paper. The calibrated answer is
+`SampledSigma` — one `Vec<f32>` of σ and two of interval bounds, so it is a
+transferable array whenever a caller does have a chain — and the browser check
+pins the caption's numbers, so the claim beside the bars cannot go stale without
+failing the build.
 
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.

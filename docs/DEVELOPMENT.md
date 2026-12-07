@@ -119,8 +119,9 @@ bash tools/sbc-verdict.sh docs/calibration/sbc-a2-2d.md   # the gate reads this 
 # line and opens an issue when a gate moves; the recorded line is what it
 # compares with.
 bash tools/posterior-verdict.sh docs/calibration/posterior-l0.md
+bash tools/width-verdict.sh docs/calibration/posterior-l0.md   # the sampled map's row
 bash tools/posterior-compare.sh docs/calibration/posterior-recorded.txt \
-    l0 3 true true true
+    l0 3 true true true true
 
 # The same bootstrap with the exact Huber curvature instead of the majoriser the
 # card uses. `--prior` defaults to the card's map, so a run that omits it is

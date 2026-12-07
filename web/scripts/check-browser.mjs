@@ -522,6 +522,42 @@ async function main() {
       throw new Error(`the bootstrap card does not say what it measured: ${bootstrapDrawn.text.slice(0, 160)}`);
     }
 
+    // The caption is the only place the exact posterior's measurements sit
+    // beside the bars, and a stale constant there would be a claim the tree no
+    // longer supports. The numbers are read off the element's attributes, so
+    // the check compares data with the recorded row rather than with prose.
+    const sampledAt = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const node = document.querySelector('[data-testid="sampled-posterior"]');
+        if (!node) return null;
+        return {
+          coverage: Number(node.dataset.coverage),
+          p50: Number(node.dataset.p50),
+          text: node.textContent ?? '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const sampled = sampledAt.result?.result?.value;
+    if (!sampled) {
+      throw new Error(
+        'the card does not state the sampled posterior\n' + diagnostics(client, logLines),
+      );
+    }
+    if (Math.abs(sampled.coverage - 0.69) > 1e-9 || Math.abs(sampled.p50 - 0.669) > 1e-9) {
+      throw new Error(
+        `the card reports coverage ${String(sampled.coverage)} and p50 ${String(sampled.p50)}, ` +
+          'not the recorded 0.69 / 0.669',
+      );
+    }
+    for (const stated of ['0.191', '1.370', '69.0']) {
+      if (!sampled.text.includes(stated)) {
+        throw new Error(
+          `the sampled-posterior caption does not state ${stated}: ${sampled.text.slice(0, 200)}`,
+        );
+      }
+    }
+
     // The scan's field is a second canvas, and it is only a picture if `Z`
     // reached a pixel. Comparing it with the density canvas proves the two hold
     // different data: a fallback that painted rho twice would pass a brightness

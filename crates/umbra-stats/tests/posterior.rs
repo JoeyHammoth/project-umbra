@@ -17,7 +17,7 @@ use umbra_core::{Csr, Grid2, GridAny};
 use umbra_forward::expected::{ray_lambda, ForwardParams};
 use umbra_forward::{RayCell, System};
 use umbra_physics::{generate_default, Fidelity, FluxTable};
-use umbra_stats::posterior::{sample, FieldPrior, FieldProblem, HmcConfig};
+use umbra_stats::posterior::{sample, Chain, FieldPrior, FieldProblem, HmcConfig, SampledSigma};
 
 /// A grid whose rows are rays, each listing `(voxel, path_cm)`.
 fn system(nx: usize, ny: usize, rows: &[&[(u32, f32)]]) -> System {
@@ -406,6 +406,83 @@ fn two_coupled_voxels_match_a_brute_force_posterior() {
             high[voxel]
         );
     }
+}
+
+#[test]
+fn the_map_is_the_chains_own_marginals() {
+    // The map is what #108's width criterion is measured on, so its numbers are
+    // checked against a closed form rather than against the chain that produced
+    // them: with no data and no penalty the target is the uniform box, whose σ
+    // is `width/√12` and whose 16–84th interval is `[0.0635, 0.3365]`.
+    let flux = generate_default();
+    let system = system(2, 1, &[&[(0, 100.0)]]);
+    let prior = FieldPrior::flat(0.4);
+    let problem = FieldProblem {
+        system: &system,
+        counts: None,
+        flux: &flux,
+        fidelity: Fidelity::L0,
+        exposure_s: 1000.0,
+        params: ForwardParams::default(),
+        prior,
+    };
+    let chain = sample(
+        &problem,
+        HmcConfig {
+            steps: 8_000,
+            thin: 2,
+            warmup: 1_000,
+            ..HmcConfig::default()
+        },
+        0x51DE_0004,
+    );
+    let map = SampledSigma::from_chain(&chain);
+    assert_eq!(map.len(), 2);
+    assert!(!map.is_empty());
+    assert_eq!(map.frozen, 0);
+    let uniform_sigma = 0.4 / 12.0f32.sqrt();
+    for voxel in 0..2 {
+        assert!(
+            (map.sigma[voxel] - uniform_sigma).abs() < 0.02,
+            "voxel {voxel}: σ {} for a uniform on [0, 0.4]",
+            map.sigma[voxel]
+        );
+        assert!(
+            (map.lower[voxel] - 0.0635).abs() < 0.035,
+            "voxel {voxel}: 16th {} for a uniform on [0, 0.4]",
+            map.lower[voxel]
+        );
+        assert!(
+            (map.upper[voxel] - 0.3365).abs() < 0.035,
+            "voxel {voxel}: 84th {} for a uniform on [0, 0.4]",
+            map.upper[voxel]
+        );
+        // The map answers the coverage question itself, and it does not claim
+        // an interval for a value outside the box.
+        assert!(map.covers(voxel, 0.2));
+        assert!(!map.covers(voxel, -0.1));
+    }
+}
+
+#[test]
+fn a_frozen_voxel_is_counted_rather_than_given_a_bar() {
+    // Two draws that are identical in the second voxel and different in the
+    // first. The second has no spread to divide by, and calling that a zero
+    // uncertainty would be the over-confident answer this criterion exists to
+    // catch.
+    let chain = Chain {
+        draws: vec![1.0, 2.0, 1.2, 2.0],
+        voxels: 2,
+        samples: 2,
+        accepted: 0,
+        trajectories: 0,
+        step_size: 0.0,
+        ms: -1.0,
+    };
+    let map = SampledSigma::from_chain(&chain);
+    assert_eq!(map.frozen, 1);
+    assert_eq!(map.sigma[1], 0.0);
+    assert!(map.sigma[0] > 0.0);
 }
 
 #[test]

@@ -42,7 +42,10 @@ fi
 
 # The line is wrapped in the source string, so join it back into one before
 # matching: a report generated from a wrapped literal is still one verdict.
+# One marker per line before matching, so a second verdict elsewhere in the
+# report cannot be swallowed by a greedy capture.
 line=$(tr '\n' ' ' <"$report" \
+    | sed 's/<!--/\n<!--/g' \
     | sed -n 's/.*<!-- posterior-verdict \(.*\) -->.*/\1/p' \
     | tail -1 | tr -s ' ' | sed 's/^ *//;s/ *$//')
 if [ -z "$line" ]; then
