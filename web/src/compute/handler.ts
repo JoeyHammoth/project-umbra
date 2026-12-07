@@ -117,6 +117,26 @@ export interface ComputeCore {
     iterations: number,
   ): UncertaintyOut;
   /**
+   * The sampled marginal for stored counts, as a σ map with its interval.
+   *
+   * One HMC chain at the caller's budget. Separate from `uncertainty` because it
+   * is the expensive answer, not because it is a different target.
+   */
+  posterior(
+    countsKey: string,
+    steps: number,
+    leapfrogs: number,
+    warmup: number,
+    thin: number,
+  ): {
+    sigma: Float32Array;
+    lower: Float32Array;
+    upper: Float32Array;
+    frozen: number;
+    trajectories: number;
+    samples: number;
+  };
+  /**
    * A7's ellipse posterior. The prior arrives as three `{min, max}` bounds per
    * family, which are flattened because wasm takes plain arrays.
    */
@@ -405,6 +425,35 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
           );
         }
         return { id, type: 'result', result, transfer };
+      }
+      case 'POSTERIOR': {
+        const payload = request.payload as PayloadOf<'POSTERIOR'>;
+        const outcome = core.posterior(
+          payload.countsKey,
+          payload.steps,
+          payload.leapfrogs,
+          payload.warmup,
+          payload.thin,
+        );
+        // Read once each, for the same reason as the σ map above: a wasm getter
+        // converts its vector on every call, and the transfer list must name the
+        // buffer actually handed over.
+        const sigma = outcome.sigma;
+        const lower = outcome.lower;
+        const upper = outcome.upper;
+        return {
+          id,
+          type: 'result',
+          result: {
+            sigma,
+            lower,
+            upper,
+            frozen: outcome.frozen,
+            trajectories: outcome.trajectories,
+            samples: outcome.samples,
+          },
+          transfer: [transferable(sigma), transferable(lower), transferable(upper)],
+        };
       }
       case 'MCMC': {
         const payload = request.payload as PayloadOf<'MCMC'>;

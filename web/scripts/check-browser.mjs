@@ -558,6 +558,51 @@ async function main() {
       }
     }
 
+    // The sampled bars are opt-in because the chain costs seconds, and this is
+    // the only check that the whole path works: task, worker, transferred
+    // arrays and the canvas they land on. The wait is bounded by the chain's
+    // own measured cost — 11.5 s in the wasm build for this scene — rather than
+    // by a guess, so a regression shows up as a timeout here.
+    const sampledBars = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const button = document.querySelector('[data-testid="posterior-sample"]');
+        if (!button) return { found: false };
+        button.click();
+        for (let attempt = 0; attempt < 900; attempt += 1) {
+          const map = document.querySelector('[data-testid="sampled-map"]');
+          if (map) {
+            return {
+              found: true,
+              seconds: Number(map.dataset.seconds),
+              samples: Number(map.dataset.samples),
+              frozen: Number(map.dataset.frozen),
+              text: map.textContent ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return { found: true, timeout: true };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const bars = sampledBars.result?.result?.value;
+    if (!bars?.found) {
+      throw new Error('the card has no way to ask for the sampled bars\n' + diagnostics(client, logLines));
+    }
+    if (bars.timeout) {
+      throw new Error(`the sampled bars never arrived within 180 s\n` + diagnostics(client, logLines));
+    }
+    if (bars.samples !== 2000) {
+      throw new Error(`the sampled map kept ${String(bars.samples)} draws, not the 2000 the budget thins to`);
+    }
+    if (!(bars.seconds > 1 && Number.isFinite(bars.seconds))) {
+      throw new Error(`the card measured ${String(bars.seconds)} s for the chain: a free chain would mean it never ran`);
+    }
+    if (!(bars.text.includes('draws per voxel') && bars.text.includes(' s on this machine'))) {
+      throw new Error(`the sampled caption does not say what it paid: ${bars.text.slice(0, 200)}`);
+    }
+
     // The scan's field is a second canvas, and it is only a picture if `Z`
     // reached a pixel. Comparing it with the density canvas proves the two hold
     // different data: a fallback that painted rho twice would pass a brightness

@@ -163,6 +163,29 @@ class FakeCore implements ComputeCore {
     return this.bars(replicates);
   }
 
+  posteriorSigmaMap = new Float32Array([0.11, 0.12]);
+  posteriorLowerMap = new Float32Array([0.05, 0.06]);
+  posteriorUpperMap = new Float32Array([0.17, 0.18]);
+
+  posterior(
+    countsKey: string,
+    steps: number,
+    leapfrogs: number,
+    warmup: number,
+    thin: number,
+  ) {
+    this.throwIfFailing();
+    this.calls.push(`posterior ${countsKey} ${steps} ${leapfrogs} ${warmup} ${thin}`);
+    return {
+      sigma: this.posteriorSigmaMap,
+      lower: this.posteriorLowerMap,
+      upper: this.posteriorUpperMap,
+      frozen: 0,
+      trajectories: steps,
+      samples: Math.floor(steps / thin),
+    };
+  }
+
   uncertainty(countsKey: string, solver: string, replicates = 0) {
     this.throwIfFailing();
     this.calls.push(`uncertainty ${countsKey} ${solver} ${replicates}`);
@@ -443,6 +466,45 @@ test('a bootstrap transfers three more maps and never as JSON', () => {
     'every map is in the transfer list',
   );
   assert.deepEqual(core.calls, ['uncertainty counts-key a2-poisson-map 16']);
+});
+
+test('the sampled map transfers its interval with the sigma, not as JSON', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('POSTERIOR', {
+      countsKey: 'counts-key',
+      steps: 6000,
+      leapfrogs: 12,
+      warmup: 1000,
+      thin: 3,
+    }),
+  );
+
+  const { result, transfer } = asResult<{
+    sigma: Float32Array;
+    lower: Float32Array;
+    upper: Float32Array;
+    frozen: number;
+    trajectories: number;
+    samples: number;
+  }>(event);
+  assert.equal(result.sigma, core.posteriorSigmaMap, 'the map is handed over, not copied');
+  assert.equal(result.lower, core.posteriorLowerMap);
+  assert.equal(result.upper, core.posteriorUpperMap);
+  assert.equal(result.frozen, 0);
+  assert.equal(result.trajectories, 6000);
+  assert.equal(result.samples, 2000);
+  assert.deepEqual(
+    transfer?.map((buffer) => buffer.byteLength),
+    [
+      core.posteriorSigmaMap.byteLength,
+      core.posteriorLowerMap.byteLength,
+      core.posteriorUpperMap.byteLength,
+    ],
+    'every map is in the transfer list',
+  );
+  assert.deepEqual(core.calls, ['posterior counts-key 6000 12 1000 3']);
 });
 
 test('a field carried with the request takes the self-contained path', () => {

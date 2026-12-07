@@ -20,6 +20,7 @@ export type TaskKind =
   | 'LEE_CALIB'
   | 'SPRT'
   | 'MCMC'
+  | 'POSTERIOR'
   | 'DESIGN'
   | 'PSF'
   | 'EVENT_MC';
@@ -102,6 +103,23 @@ export interface Payloads {
    */
   SPRT: { countsKey: string; scalesVoxels: number[]; windows: number };
   MCMC: { countsKey: string; prior: VoidPriorSpec; walkers: number; steps: number };
+  /**
+   * The sampled marginal for stored counts: one HMC chain on the same potential
+   * A2's penalty defines, read as a per-voxel σ map.
+   *
+   * A task of its own, beside `UNCERTAINTY`, because it costs tens of seconds
+   * rather than one conjugate-gradient solve per voxel — so the page pays for it
+   * only when the reader asks. `steps`, `leapfrogs`, `warmup` and `thin` are the
+   * chain's budget; the campaign's 6 000 / 12 / 1 000 / 3 is the one that has a
+   * recorded row, and a shorter one is confidently wrong rather than cheaper.
+   */
+  POSTERIOR: {
+    countsKey: string;
+    steps: number;
+    leapfrogs: number;
+    warmup: number;
+    thin: number;
+  };
   DESIGN: { sceneKey: string; candidateCount: number; kappa: number };
   PSF: { systemKey: string; voxel: number };
   EVENT_MC: { sceneKey: string; seed: string; tracks: number };
@@ -150,6 +168,20 @@ export interface Results {
     bootstrapBias?: number;
     /** Largest relative disagreement with the Laplace map. */
     bootstrapWorstRatio?: number;
+  };
+  POSTERIOR: {
+    /** Per-voxel σ of the marginal, in g cm⁻³. */
+    sigma: ArrayBufferView;
+    /** 15.87th percentile of the marginal, per voxel. */
+    lower: ArrayBufferView;
+    /** 84.13th percentile of the marginal, per voxel. */
+    upper: ArrayBufferView;
+    /** Voxels whose marginal never moved; a bar of zero would be a claim. */
+    frozen: number;
+    /** Trajectories run, warmup included. */
+    trajectories: number;
+    /** Draws kept per voxel after thinning. */
+    samples: number;
   };
   SCAN: {
     z: ArrayBufferView;
