@@ -41,6 +41,17 @@ export interface Rain3DProps {
 /** Frames the reveal spans: one second at 60 fps. */
 const FRAMES = 60;
 
+/**
+ * Frames the device recorder draws after the reveal, when it was asked for.
+ *
+ * Three seconds at 60 fps: enough that the 95th percentile is the sixth worst
+ * frame rather than a single hiccup, short enough that a reader on a phone does
+ * not wait. The number it produces is the one #23's device criterion needs and
+ * that headless Chrome cannot supply — software rendering here says what the
+ * sample costs, not what a GPU would do with it.
+ */
+const PERF_FRAMES = 180;
+
 /** Metres of track drawn either side of the origin, so a segment crosses the view. */
 const SPAN_M = 9;
 
@@ -52,11 +63,46 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+/**
+ * Whether the page was opened with `?perf=1`.
+ *
+ * A query flag rather than a button because the recorder is for whoever has the
+ * hardware: the reader loads the address on a phone or a laptop, copies the line
+ * the caption prints, and pastes it with the device name. A control on the page
+ * would invite every visitor to measure a machine nobody is asking about.
+ */
+function perfRequested(): boolean {
+  return (
+    typeof location !== 'undefined' &&
+    new URLSearchParams(location.search).get('perf') === '1'
+  );
+}
+
 /** Median of a list, or null when it is empty. */
 function median(values: number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)] ?? null;
+}
+
+/** Nearest-rank percentile of a list, or null when it is empty. */
+function percentile(values: number[], fraction: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.ceil(fraction * sorted.length) - 1;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, rank))] ?? null;
+}
+
+/** What `?perf=1` measured, once it has finished measuring. */
+interface Perf {
+  /**Frames drawn after the reveal.*/
+  frames: number;
+  /** Median and 95th percentile of one frame's paint, in milliseconds. */
+  paint50: number;
+  paint95: number;
+  /** The same two for the gap between frame callbacks. */
+  gap50: number;
+  gap95: number;
 }
 
 export default function Rain3D({
@@ -74,6 +120,7 @@ export default function Rain3D({
   const [frames, setFrames] = useState(0);
   const [complete, setComplete] = useState(false);
   const [rendererName, setRendererName] = useState('');
+  const [perf, setPerf] = useState<Perf | null>(null);
 
   useEffect(() => {
     const element = host.current;
@@ -84,6 +131,7 @@ export default function Rain3D({
     setIntervalMs(null);
     setFrames(0);
     setComplete(false);
+    setPerf(null);
 
     const view = Math.max(geometry.width, geometry.height) * geometry.h;
     const half = view / 2 + 1;
@@ -211,6 +259,37 @@ export default function Rain3D({
         setIntervalMs(median(intervals));
         setDrawn(count);
         setComplete(true);
+        // The device recorder, only when the address asked for it. It draws the
+        // finished picture again for a while: no new geometry, no new samples,
+        // just the frame cost of the renderer that is already there, which is
+        // what a frame rate is made of.
+        if (perfRequested()) {
+          let previous: number | null = null;
+          let extra = 0;
+          const paint: number[] = [];
+          const gaps: number[] = [];
+          const bench = () => {
+            if (!running) return;
+            const began = performance.now();
+            if (previous !== null) gaps.push(began - previous);
+            previous = began;
+            renderer.render(scene, camera);
+            paint.push(performance.now() - began);
+            extra += 1;
+            if (extra >= PERF_FRAMES) {
+              const paint50 = percentile(paint, 0.5);
+              const paint95 = percentile(paint, 0.95);
+              const gap50 = percentile(gaps, 0.5);
+              const gap95 = percentile(gaps, 0.95);
+              if (paint50 !== null && paint95 !== null && gap50 !== null && gap95 !== null) {
+                setPerf({ frames: extra, paint50, paint95, gap50, gap95 });
+              }
+              return;
+            }
+            requestAnimationFrame(bench);
+          };
+          requestAnimationFrame(bench);
+        }
         return;
       }
       requestAnimationFrame(step);
@@ -236,6 +315,9 @@ export default function Rain3D({
         data-interval-ms={intervalMs ?? ''}
         data-renderer={rendererName}
         data-complete={complete}
+        data-perf-frames={perf?.frames ?? ''}
+        data-perf-p50={perf?.paint50 ?? ''}
+        data-perf-p95={perf?.paint95 ?? ''}
         role="img"
         aria-label={`Muon rain in 3D: ${survivors} muons of ${generated} reached a detector, ${drawn} tracks drawn as line segments in one buffer.`}
       />
@@ -246,6 +328,22 @@ export default function Rain3D({
         {frameMs === null
           ? ''
           : `Median paint ${frameMs.toFixed(2)} ms per frame over ${frames}${intervalMs === null ? '' : `, with a ${intervalMs.toFixed(1)} ms gap between frames`} on ${rendererName || 'this renderer'}. The paint is what the sample costs; the gap is the tab's cadence. Both are this machine's numbers, not a device profile. `}
+        {perf === null ? '' : (
+          <span
+            data-testid="rain-perf"
+            data-frames={perf.frames}
+            data-p50={perf.paint50}
+            data-p95={perf.paint95}
+            data-gap-p50={perf.gap50}
+            data-gap-p95={perf.gap95}
+          >
+            `?perf=1` drew {perf.frames} further frames on {rendererName || 'this renderer'}:
+            median paint {perf.paint50.toFixed(2)} ms (95th {perf.paint95.toFixed(2)}),{' '}
+            {perf.gap50.toFixed(1)} ms between frames (95th {perf.gap95.toFixed(1)}). Copy
+            this line with the device name into #23 — that is what the 60 fps desktop and
+            30 fps mobile criterion is measured on.{' '}
+          </span>
+        )}
         {generated > 0 ? `The sample took ${Math.round(ms)} ms, round trip.` : ''}
       </figcaption>
     </figure>
