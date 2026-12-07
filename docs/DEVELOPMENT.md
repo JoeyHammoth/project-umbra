@@ -37,6 +37,11 @@ npm run build                                # wasm + tsc + vite
 npm run build:wasm
 npm run check:browser                        # headless-Chrome round trip; needs Chrome on PATH
 npm run check:budget
+
+# The same round trip, adding this machine's frame cost to a series. `?perf=1`
+# draws 180 further frames and reports the paint cost; the record is what turns
+# those numbers into a trend, since a runner's number is not a gate.
+PERF_RECORD=../target/perf/runs.jsonl RUNNER_NAME=this-laptop npm run check:browser
 npm run preview
 ```
 

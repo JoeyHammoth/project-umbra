@@ -161,7 +161,38 @@ jobs:
       # IndexedDB that never stores anything would otherwise only be visible by
       # eye. `ubuntu-latest` ships Chrome, so the check finds it on PATH.
       - name: Browser round trip
+        env:
+          # One JSON line per run. The frame cost is a series across runs rather
+          # than a threshold, because a shared runner is not a controlled
+          # machine: a gate here would measure the fleet, not the commit.
+          PERF_RECORD: ${{ github.workspace }}/target/perf/runs.jsonl
+          RUNNER_NAME: ${{ runner.name }}
         run: npm run check:browser
+
+      # #23's device criterion is a frame rate on real hardware, which headless
+      # software rendering cannot answer. What this step can do is keep the
+      # number on a runner from disappearing into a log: every run appends its
+      # line and the last frames of the series land in the run's summary, so a
+      # regression reads as a trend rather than as one comparison.
+      - name: Record the frame cost
+        if: always()
+        run: |
+          set -euo pipefail
+          record="${{ github.workspace }}/target/perf/runs.jsonl"
+          if [ ! -f "$record" ]; then
+            echo "no perf record: the browser pass did not reach the recorder" >&2
+            exit 0
+          fi
+          tail -1 "$record"
+          {
+            echo '### Frame cost on this runner'
+            echo
+            echo '```'
+            tail -20 "$record"
+            echo '```'
+            echo
+            echo 'A `?perf=1` measurement on a shared runner: the paint cost of this sample, not a device frame rate. Run `npm run check:browser` on the hardware in question with `PERF_RECORD` set to add to the series.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Spec §7 publishes the calibration report as an artifact: the LEE curve, its
   # agreement with the Monte Carlo tail, and the seeds that produced both.

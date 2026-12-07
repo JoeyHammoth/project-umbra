@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { clipSegment, paintRain, trackAt } from './rain.ts';
+import { clipSegment, paintRain, staticSegments, trackAt } from './rain.ts';
 
 const geometry = { width: 32, height: 32, origin: [-4, -4] as [number, number], h: 0.5 };
 
@@ -24,6 +24,31 @@ test('a vertical track from below the scene is drawn across the canvas', () => {
   }
   // A vertical line through a 32-row canvas lights roughly one column.
   assert.ok(lit >= 30, `only ${lit} pixels painted`);
+});
+
+test('the static rung draws the same segments the painting does', () => {
+  // The last rung is used when there is no canvas context at all, so it cannot
+  // be checked by looking at pixels: it is the same projection and the same clip
+  // as `paintRain`, and one track is one segment inside the box.
+  const tracks = Float32Array.from([
+    ...pack([0.25, -9, 0], [0, 1, 0], 5),
+    ...pack([0.25, -9, 0], [0, -1, 0], 5),
+    ...pack([0.25, -9, 0], [0, 1, 0], 30),
+  ]);
+  const segments = staticSegments(tracks, 9, geometry);
+  assert.equal(segments.length, 2, 'the track pointing away is dropped, as in the painting');
+  for (const segment of segments) {
+    for (const value of [segment.x1, segment.y1, segment.x2, segment.y2]) {
+      assert.ok(value >= -1e-9 && value <= 32 + 1e-9, `${value} is outside the 32 x 32 grid`);
+    }
+  }
+  // Brightness is energy over the ceiling, clamped, which is `paintRain`'s ramp.
+  assert.equal(segments[0]!.brightness, 0.25);
+  assert.equal(segments[1]!.brightness, 1);
+  // The cap is a stride over the sample, not a truncation of it.
+  const capped = staticSegments(tracks, 9, geometry, 1);
+  assert.equal(capped.length, 1, 'the cap draws one of the two visible tracks');
+  assert.throws(() => staticSegments(tracks, 4, geometry), /cannot hold a track/);
 });
 
 test('a track pointing away from the scene paints nothing', () => {
