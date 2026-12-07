@@ -109,7 +109,7 @@ scene and the counts exactly.
 
 ## M6 — Hardening and release
 
-- Accessibility: Lighthouse **100/100** on the shipped build (`lighthouse@12 --only-categories=accessibility`, no failing audits), and reduced motion honoured by the rain and the Observatory. The controls are native (range, select, button) and the Observatory's slider is the path the browser check drives, so focus order exists rather than being simulated — but no end-to-end keyboard audit is in CI, so "keyboard-complete" is not claimed
+- Accessibility: Lighthouse **100/100** on the shipped build (`lighthouse@12 --only-categories=accessibility`, no failing audits), and reduced motion honoured by the rain and the Observatory. The controls are native (range, select, button) and the Observatory's slider is the path the browser check drives, so focus order exists rather than being simulated — and `check-browser` now audits it end to end rather than leaving it to Lighthouse: forty Tab presses with the page's own focus events recorded, requiring **36 stops** that are all attached and none of them `body`, at least one range, one button and one select on the way, Shift+Tab then Tab returning to the same control (compared by tag, `data-testid` and text, so two adjacent buttons cannot pass as each other), and ArrowRight on the exposure slider moving it **3600 → 4200 s** and updating its readout. That is the "no focus traps, full keyboard path" claim, measured rather than assumed; what it still does not cover is a screen reader's own navigation, which no headless check can speak
 - Payload budgets enforced in CI; benchmark regression thresholds
 - Calibration report published (coverage, SBC, LEE)
 - GitHub Pages deployment with a reproducible build
