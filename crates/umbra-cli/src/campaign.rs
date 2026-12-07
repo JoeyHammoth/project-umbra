@@ -786,8 +786,7 @@ fn error_ratio_quantiles(ratios: &[f32]) -> (f32, f32, f32, f32) {
         let position = (fraction * (sorted.len() - 1) as f64).round() as usize;
         sorted[position.min(sorted.len() - 1)]
     };
-    let over_two = sorted.iter().filter(|ratio| **ratio > 2.0).count() as f32
-        / sorted.len() as f32;
+    let over_two = sorted.iter().filter(|ratio| **ratio > 2.0).count() as f32 / sorted.len() as f32;
     (at(0.16), at(0.5), at(0.84), over_two)
 }
 
