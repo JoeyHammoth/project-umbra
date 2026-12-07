@@ -1262,8 +1262,140 @@ async function main() {
       );
     }
 
+    // #23's last criterion is a frame rate on real hardware: a desktop at 60 fps
+    // and a mid-range phone at 30. Headless Chrome cannot answer that — software
+    // rendering here measures the sample's cost, not a GPU's — so the page ships
+    // a recorder a reader can run on the hardware in question. What this check
+    // can prove is that the recorder exists, runs the frames it promises and
+    // reports them, so the number someone pastes back is a measurement rather
+    // than a caption.
+    const perfUrl = `${url}${url.includes('?') ? '&' : '?'}perf=1`;
+    await client.send('Page.navigate', { url: perfUrl });
+    const recorded = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+          const node = document.querySelector('[data-testid="rain-perf"]');
+          if (node) {
+            return {
+              found: true,
+              frames: Number(node.dataset.frames),
+              p50: Number(node.dataset.p50),
+              p95: Number(node.dataset.p95),
+              gap50: Number(node.dataset.gapP50),
+              gap95: Number(node.dataset.gapP95),
+              text: node.textContent ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+          host: Boolean(document.querySelector('[data-testid="rain3d"]')),
+          complete: document.querySelector('[data-testid="rain3d"]')?.dataset.complete ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const perfRun = recorded.result?.result?.value;
+    if (!perfRun?.found) {
+      throw new Error(
+        `?perf=1 never reported a frame cost (rain3d present=${String(perfRun?.host)}, ` +
+          `complete=${String(perfRun?.complete)}, status: ${String(perfRun?.status).slice(0, 200)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (perfRun.frames !== 180) {
+      throw new Error(`the device recorder drew ${String(perfRun.frames)} frames, not 180`);
+    }
+    if (!(perfRun.p50 > 0 && perfRun.p95 >= perfRun.p50 && perfRun.gap50 > 0)) {
+      throw new Error(
+        `the device recorder reported paint p50 ${String(perfRun.p50)}, p95 ${String(
+          perfRun.p95,
+        )}, gap p50 ${String(perfRun.gap50)}`,
+      );
+    }
+    if (!perfRun.text.includes('#23')) {
+      throw new Error(`the recorder does not say where its number goes: ${perfRun.text.slice(0, 160)}`);
+    }
+
+    // The 2D fallback is the branch a browser without WebGL takes, and the
+    // capability probe makes it unreachable in this harness — so the probe is
+    // forced to fail. `getContext` is replaced before any module runs, which is
+    // the same answer a device without the context gives; if the fallback were
+    // dead code the sample would simply have no picture, and the assertion is
+    // that it has one.
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const original = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+          if (String(kind).startsWith('webgl')) return null;
+          return original.call(this, kind, ...rest);
+        };
+      })();`,
+    });
+    await client.send('Page.navigate', { url });
+    // `complete` is also true before the sample arrives — the empty view finishes
+    // at once — so the wait has to be for a drawn track, which is what the
+    // fallback is being asked to produce.
+    const degraded = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+          const canvas = document.querySelector('canvas[data-testid="rain"]');
+          if (canvas && canvas.dataset.complete === 'true' && Number(canvas.dataset.drawn) > 0) {
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let lit = 0;
+            for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
+            return {
+              found: true,
+              geometry: Boolean(document.querySelector('[data-testid="rain3d"]')),
+              drawn: Number(canvas.dataset.drawn),
+              survivors: Number(canvas.dataset.survivors),
+              lit,
+              width: canvas.width,
+              height: canvas.height,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          geometry: Boolean(document.querySelector('[data-testid="rain3d"]')),
+          rain: Boolean(document.querySelector('canvas[data-testid="rain"]')),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const fallback = degraded.result?.result?.value;
+    if (!fallback?.found) {
+      throw new Error(
+        `without WebGL the rain never finished (canvas=${String(fallback?.rain)}, ` +
+          `status: ${String(fallback?.status).slice(0, 200)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (fallback.geometry) {
+      throw new Error('a WebGL canvas was drawn even though the probe refused a context');
+    }
+    if (fallback.width !== 32 || fallback.height !== 32) {
+      throw new Error(
+        `the fallback rain canvas is ${fallback.width} x ${fallback.height}, not the 32 x 32 grid`,
+      );
+    }
+    if (!(fallback.lit > 0)) {
+      throw new Error('the fallback rain canvas never painted a track');
+    }
+    if (!(fallback.drawn > 0) || fallback.drawn !== fallback.survivors) {
+      throw new Error(
+        `the fallback drew ${String(fallback.drawn)} of ${String(fallback.survivors)} tracks`,
+      );
+    }
+
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
