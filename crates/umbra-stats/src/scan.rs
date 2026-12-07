@@ -232,6 +232,61 @@ pub fn statistics(
     footprint.candidate(&transposed, &back, &weights, problem, offsets, voxel)
 }
 
+/// The opacity a template removes along every ray it crosses, in `g cm⁻²`.
+///
+/// `Δ_i = Σ_j w_j l_ij ρ_j` over the template's footprint, which is the number
+/// the scan correlates with the back-projected residual to score a candidate. The
+/// sequential test needs the same per-ray quantity to write the alternative
+/// expectation, so it is exposed here rather than re-derived: two implementations
+/// of `Δ` would be two models wearing one name, and the test below pins this one
+/// against the literal definition.
+///
+/// Only rays the footprint crosses are returned; a ray outside it has `Δ = 0`,
+/// and the alternative equals the null there.
+pub fn removed_opacity(
+    problem: &ScanProblem<'_>,
+    bank: &TemplateBank,
+    scale: usize,
+    voxel: usize,
+) -> Vec<(usize, f32)> {
+    let transposed = transpose(&problem.system.l, problem.system.voxel_count());
+    let mut footprint = Footprint::new(problem.system.ray_count());
+    footprint.delta(&transposed, problem, bank.offsets(scale), voxel)
+}
+
+/// The expected counts under a template that removes `alpha` of the density it
+/// covers.
+///
+/// `m_i = λ_i⁰ + α Δ_i (−∂λ_i/∂X_i)`: removing `α Δ_i` of opacity raises the
+/// transmitted count by the gradient times that removal, which is the same
+/// linearisation the scan scores against. `None` when the footprint removes no
+/// opacity at all — there the alternative *is* the null, and a likelihood ratio
+/// between them would be `0/0` rather than evidence.
+pub fn alternative(
+    problem: &ScanProblem<'_>,
+    bank: &TemplateBank,
+    scale: usize,
+    voxel: usize,
+    alpha: f32,
+) -> Option<Vec<f32>> {
+    let removed = removed_opacity(problem, bank, scale, voxel);
+    // A footprint in a vacuum touches rays and removes nothing, so it has to be
+    // rejected on the sum rather than on the ray list: the ratio it would give
+    // is a ratio against the null itself.
+    if !removed.iter().any(|(_, delta)| *delta > 0.0) {
+        return None;
+    }
+    let mut m = problem.lambda0.to_vec();
+    for (ray, delta) in removed {
+        // `dlambda_dx` is negative for transmission, so removing opacity *adds*
+        // counts. Writing the sign out is what keeps the alternative on the
+        // correct side of the null; a `+` here would test the void that adds
+        // rock.
+        m[ray] = problem.lambda0[ray] + alpha * delta * -problem.dlambda_dx[ray];
+    }
+    Some(m)
+}
+
 /// Runs the score scan over every voxel and scale, keeping the best `top_k`.
 ///
 /// # Panics
@@ -1435,6 +1490,47 @@ mod tests {
             .collect();
         let dlambda_dx: Vec<f32> = lambda0.iter().map(|&l| -l / 1000.0).collect();
         (system, density, lambda0, dlambda_dx)
+    }
+
+    #[test]
+    fn a_template_alternative_is_the_null_plus_the_opacity_it_removes() {
+        // The alternative the sequential test accumulates against has to be the
+        // same one the scan scores: null plus the removed opacity times the
+        // gradient, and on the correct side of it.
+        let (system, density, lambda0, dlambda_dx) = model();
+        let counts = vec![0.0f32; system.ray_count()];
+        let p = problem(&system, &counts, &lambda0, &dlambda_dx, &density);
+        let bank = TemplateBank::new(&system.grid, &[1.0]);
+        let voxel = density
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(index, _)| index)
+            .expect("a non-empty density field");
+        let alpha = 0.5f32;
+        let m = alternative(&p, &bank, 0, voxel, alpha).expect("a template with support");
+        let removed = removed_opacity(&p, &bank, 0, voxel);
+        assert!(!removed.is_empty(), "the footprint crosses no ray");
+        for (ray, delta) in removed {
+            let expected = lambda0[ray] + alpha * delta * -dlambda_dx[ray];
+            assert!(
+                (m[ray] - expected).abs() < 1e-6,
+                "ray {ray}: {} against {expected}",
+                m[ray]
+            );
+            assert!(
+                m[ray] >= lambda0[ray],
+                "ray {ray}: removing opacity lowered the count ({} < {})",
+                m[ray],
+                lambda0[ray]
+            );
+        }
+        // A template that removes nothing has no alternative to offer, and the
+        // caller gets `None` rather than a ratio against itself. The footprint
+        // still touches rays — it is the vacuum that removes no opacity.
+        let vacuum = vec![0.0f32; density.len()];
+        let null = problem(&system, &counts, &lambda0, &dlambda_dx, &vacuum);
+        assert!(alternative(&null, &bank, 0, voxel, alpha).is_none());
     }
 
     fn problem<'a>(

@@ -28,8 +28,9 @@ pub use profile::{
 };
 pub use sbc::{ks_uniform, run as run_sbc, Engine, ParameterRanks, SbcConfig, SbcReport};
 pub use scan::{
-    chi2_mixture_p, refine_lrt, scan, scan_with_map, statistics, z_and_alpha_map, z_map,
-    ScanCandidate, ScanConfig, ScanProblem, ScanResult, ScanTiming, TemplateBank,
+    alternative, chi2_mixture_p, refine_lrt, removed_opacity, scan, scan_with_map, statistics,
+    z_and_alpha_map, z_map, ScanCandidate, ScanConfig, ScanProblem, ScanResult, ScanTiming,
+    TemplateBank,
 };
 pub use sprt::{
     expected_steps, increment, log_likelihood_ratio, poisson_kl, poisson_stream, sprt,

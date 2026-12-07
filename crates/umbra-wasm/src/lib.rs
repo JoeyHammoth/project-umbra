@@ -30,8 +30,9 @@ use umbra_recon::{
 };
 use umbra_stats::laplace::{LaplaceConfig, PoissonProblem, Uncertainty};
 use umbra_stats::{
-    bootstrap_sigma, lee_calibrate_with, scan_with_map, worst_ratio, LeeConfig, ScanConfig,
-    ScanProblem,
+    alternative as template_alternative, bootstrap_sigma, lee_calibrate_with, scan_with_map,
+    sprt as sequential, worst_ratio, Crossing, LeeConfig, ScanConfig, ScanProblem, Step,
+    TemplateBank, WaldBoundaries,
 };
 use wasm_bindgen::prelude::*;
 
@@ -95,6 +96,26 @@ const MAX_SCAN_SCALES: usize = 8;
 /// not this: what the browser needs is enough toys to say whether its own peak
 /// is ordinary, not enough to pin a rate to a percent.
 const MAX_LEE_TOYS: u32 = 2_000;
+
+/// The largest trace a single browser `SPRT` will produce.
+///
+/// One point per exposure window, and a Timeline draws them: 512 is far more
+/// resolution than a page-height figure can show, and a bound keeps a malformed
+/// request from splitting a million counts into a million vectors.
+const MAX_SPRT_WINDOWS: u32 = 512;
+
+/// Stream id for splitting a stored dataset into exposure windows.
+///
+/// Its own stream, like the simulator's and the bootstrap's, so a trace never
+/// shares Philox blocks with the counts it is reading.
+const SPRT_STREAM: u64 = 0x53_50_52_54_00_00_00_02;
+
+/// Seed for that split.
+///
+/// Fixed rather than random: the trace is a conditional summary of one dataset,
+/// so a page that re-rendered it would otherwise draw a different path from the
+/// same counts and look like a second measurement.
+const SPRT_SEED: u64 = 0x5A_11_C0_DE;
 
 /// The seed every browser calibration uses.
 ///
@@ -268,6 +289,38 @@ pub struct ScanOutcome {
     pub correlate_ms: f64,
 }
 
+/// Result of `SPRT`: the running evidence for the scan's own peak.
+///
+/// One `llr` per exposure window, with the band it was tested against, so a
+/// Timeline can draw the decision without recomputing it. The trace is
+/// **conditional on the stored dataset**: the windows are a multinomial split of
+/// the counts that already exist, which is the exact conditional law of a Poisson
+/// process's window counts given their total. It therefore shows the path a
+/// dataset of this total took rather than a fresh stream, and `stopped_at` is a
+/// statement about that path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SrtOutcome {
+    /// Cumulative log-likelihood ratio after each window.
+    pub llr: Vec<f32>,
+    /// `A`: the upper Wald boundary, in nats.
+    pub upper: f32,
+    /// `B`: the lower boundary.
+    pub lower: f32,
+    /// Index of the crossing window, or `None` when the stream never left the
+    /// band: undecided, not a null result.
+    pub stopped_at: Option<u32>,
+    /// Which boundary was reached: `upper`, `lower` or `none`.
+    pub crossing: &'static str,
+    /// Exposure of one window, in seconds.
+    pub window_s: f32,
+    /// Windows consumed, which is fewer than requested when the test stopped.
+    pub windows: u32,
+    /// Template centre the alternative was placed at, from the same scan.
+    pub voxel: u32,
+    /// Amplitude the scan fitted at that centre.
+    pub alpha: f32,
+}
+
 /// Result of `LEE_CALIB`, matching `Results.LEE_CALIB` in the client.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeeOutcome {
@@ -394,6 +447,10 @@ struct Observation<'a> {
     lambda0: Vec<f32>,
     dlambda_dx: Vec<f32>,
     density: Vec<f32>,
+    /// Exposure the counts were drawn at, in seconds. The rates are already
+    /// multiplied by it, so a task that divides them into windows has to know
+    /// how long one window is.
+    exposure_s: f32,
 }
 
 impl Observation<'_> {
@@ -1076,6 +1133,7 @@ impl Core {
             lambda0,
             dlambda_dx,
             density,
+            exposure_s: exposure,
         })
     }
 
@@ -1458,6 +1516,118 @@ impl Core {
             mean_euler_at_u0: calibration.mean_euler_at_u0,
             euler_stderr: calibration.euler_stderr,
             curve,
+        })
+    }
+
+    /// `SPRT`: how the evidence for the scan's own peak accumulates, window by
+    /// window.
+    ///
+    /// The alternative is the template the scan scored highest, at the amplitude
+    /// it fitted there, so the trace answers "how long until *this claim* is
+    /// decided" rather than "how long until any void is found". That is the
+    /// question the Timeline asks; a bank-wide trace would be a different stage.
+    ///
+    /// The counts are split into `windows` by the multinomial conditional, which
+    /// is a summary of one dataset rather than a fresh stream: a page that
+    /// re-rendered would otherwise redraw a different path from the same data.
+    pub fn sprt(
+        &self,
+        counts_key: &str,
+        scales_voxels: &[f32],
+        windows: u32,
+    ) -> Result<SrtOutcome, CoreError> {
+        if windows < 2 || windows > MAX_SPRT_WINDOWS {
+            return Err(CoreError::new(
+                "windows",
+                format!("a trace needs 2..={MAX_SPRT_WINDOWS} exposure windows, got {windows}"),
+            ));
+        }
+        let config = scan_config(scales_voxels, false)?;
+        let observation = self.observation(counts_key)?;
+        let problem = observation.problem();
+        // The alternative is the peak the same scan reports, so the trace and the
+        // card it sits under cannot be about different candidates.
+        let (found, _, _) = scan_with_map(&problem, &config);
+        let peak = found.peak.ok_or_else(|| {
+            CoreError::new(
+                "no_candidate",
+                "the template bank scores no candidate on these counts, so there is no \
+                 alternative to test sequentially",
+            )
+        })?;
+        let bank = TemplateBank::new(&observation.system.grid, &config.scales_voxels);
+        let alternative = template_alternative(
+            &problem,
+            &bank,
+            usize::from(peak.scale),
+            peak.voxel,
+            peak.alpha_hat,
+        )
+        .ok_or_else(|| {
+            CoreError::new(
+                "no_candidate",
+                "the template at the peak removes no opacity, so it is not an alternative",
+            )
+        })?;
+
+        // Poisson increments given their total are multinomial, so the split is
+        // drawn as a sequence of binomials: window `w` gets `Binomial(remaining,
+        // 1/(windows - w))` and the last takes what is left. Exact, and
+        // independent of the count size rather than one draw per muon.
+        let rays = observation.system.ray_count();
+        let count = windows as usize;
+        let mut increments = vec![vec![0.0f32; rays]; count];
+        let mut rng = Philox::new(SPRT_SEED, SPRT_STREAM);
+        for (ray, &total) in observation.counts.iter().enumerate() {
+            let mut remaining = total.max(0.0) as u64;
+            for window in 0..count - 1 {
+                let share = 1.0 / (count - window) as f64;
+                let drawn = rng.binomial(remaining, share).min(remaining);
+                increments[window][ray] = drawn as f32;
+                remaining -= drawn;
+            }
+            increments[count - 1][ray] = remaining as f32;
+        }
+
+        // Both expectations are for the whole dataset, so a window is one divide:
+        // re-evaluating the forward model per window would be the same numbers at
+        // more cost, and could disagree with the λ the counts were drawn from.
+        let window_s = observation.exposure_s / windows as f32;
+        let background: Vec<f32> = observation
+            .lambda0
+            .iter()
+            .map(|lambda| lambda / windows as f32)
+            .collect();
+        let raised: Vec<f32> = alternative
+            .iter()
+            .map(|lambda| lambda / windows as f32)
+            .collect();
+        let alternatives: Vec<&[f32]> = vec![raised.as_slice()];
+        let boundaries = WaldBoundaries::five_sigma();
+        let trace = sequential(
+            (0..count).map(|window| Step {
+                exposure_s: window_s,
+                counts: &increments[window],
+                background: &background,
+                alternatives: &alternatives,
+            }),
+            boundaries,
+        );
+        let crossing = match trace.crossing {
+            Crossing::Upper => "upper",
+            Crossing::Lower => "lower",
+            Crossing::None => "none",
+        };
+        Ok(SrtOutcome {
+            llr: trace.points.iter().map(|point| point.llr).collect(),
+            upper: boundaries.upper as f32,
+            lower: boundaries.lower as f32,
+            stopped_at: trace.stopped_at.map(|index| index as u32),
+            crossing,
+            window_s,
+            windows: trace.points.len() as u32,
+            voxel: peak.voxel as u32,
+            alpha: peak.alpha_hat,
         })
     }
 
@@ -1859,6 +2029,23 @@ impl ComputeCore {
             .map_err(fault)
     }
 
+    /// The sequential test over stored counts.
+    ///
+    /// `windows` is how many exposure slices the trace has; the alternative is
+    /// the scan's own peak, so the caller sends the bank rather than a candidate.
+    #[wasm_bindgen(js_name = sprt)]
+    pub fn sprt(
+        &self,
+        counts_key: &str,
+        scales_voxels: &[f32],
+        windows: u32,
+    ) -> Result<SrtResult, JsValue> {
+        self.core
+            .sprt(counts_key, scales_voxels, windows)
+            .map(SrtResult::from)
+            .map_err(fault)
+    }
+
     /// `EVENT_MC`: muon tracks as one packed `Float32Array` the worker
     /// transfers, plus the per-cell survivor histogram.
     ///
@@ -1876,6 +2063,93 @@ impl ComputeCore {
             .event_mc(system_key, seed, tracks)
             .map(EventResult::from)
             .map_err(fault)
+    }
+}
+
+/// `SPRT` returned across the boundary: the trace, one float per window.
+#[wasm_bindgen]
+pub struct SrtResult {
+    llr: Vec<f32>,
+    upper: f32,
+    lower: f32,
+    stopped_at: Option<u32>,
+    crossing: String,
+    window_s: f32,
+    windows: u32,
+    voxel: u32,
+    alpha: f32,
+}
+
+impl From<SrtOutcome> for SrtResult {
+    fn from(outcome: SrtOutcome) -> Self {
+        Self {
+            llr: outcome.llr,
+            upper: outcome.upper,
+            lower: outcome.lower,
+            stopped_at: outcome.stopped_at,
+            crossing: outcome.crossing.to_string(),
+            window_s: outcome.window_s,
+            windows: outcome.windows,
+            voxel: outcome.voxel,
+            alpha: outcome.alpha,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl SrtResult {
+    /// The cumulative log-likelihood ratio, one entry per window consumed.
+    #[wasm_bindgen(getter)]
+    pub fn llr(&self) -> Vec<f32> {
+        self.llr.clone()
+    }
+
+    /// `A`, so a figure can draw the band it was tested against.
+    #[wasm_bindgen(getter, js_name = upper)]
+    pub fn upper(&self) -> f32 {
+        self.upper
+    }
+
+    /// `B`.
+    #[wasm_bindgen(getter, js_name = lower)]
+    pub fn lower(&self) -> f32 {
+        self.lower
+    }
+
+    /// The crossing window, or `undefined` when the stream never left the band.
+    #[wasm_bindgen(getter, js_name = stoppedAt)]
+    pub fn stopped_at(&self) -> Option<u32> {
+        self.stopped_at
+    }
+
+    /// `upper`, `lower` or `none`.
+    #[wasm_bindgen(getter)]
+    pub fn crossing(&self) -> String {
+        self.crossing.clone()
+    }
+
+    /// Seconds of exposure per window.
+    #[wasm_bindgen(getter, js_name = windowS)]
+    pub fn window_s(&self) -> f32 {
+        self.window_s
+    }
+
+    /// Windows the trace consumed.
+    #[wasm_bindgen(getter)]
+    pub fn windows(&self) -> u32 {
+        self.windows
+    }
+
+    /// Template centre the alternative sits at.
+    #[wasm_bindgen(getter)]
+    pub fn voxel(&self) -> u32 {
+        self.voxel
+    }
+
+    /// Amplitude the scan fitted there.
+    #[wasm_bindgen(getter)]
+    pub fn alpha(&self) -> f32 {
+        self.alpha
     }
 }
 
@@ -2860,6 +3134,85 @@ mod tests {
                 .expect_err("too many replicates")
                 .code,
             "replicates"
+        );
+    }
+
+    #[test]
+    fn the_sequential_trace_crosses_the_boundary_as_one_array() {
+        let core = simulated(7);
+        let trace = core.sprt("counts", &[1.0, 2.0], 24).expect("a trace");
+        assert!(
+            trace.windows >= 2 && trace.windows <= 24,
+            "the trace consumed {} of 24 windows",
+            trace.windows
+        );
+        assert_eq!(
+            trace.llr.len(),
+            trace.windows as usize,
+            "one LLR per window consumed"
+        );
+        assert!(
+            trace.llr.iter().all(|value| value.is_finite()),
+            "a finite ratio or none at all"
+        );
+        assert!(
+            trace.upper > trace.lower,
+            "the band has an inside: {} .. {}",
+            trace.lower,
+            trace.upper
+        );
+        assert!((trace.window_s - 3600.0 / 24.0).abs() < 1e-3);
+        // The alternative is the scan's own peak, so the trace has to name one.
+        assert!((trace.voxel as usize) < 256, "voxel {}", trace.voxel);
+        assert!((0.0..=1.0).contains(&trace.alpha));
+
+        // A stopped trace ends on the boundary it names and nowhere else: a
+        // point inside the band reported as a decision is the one mistake this
+        // module exists to avoid.
+        match trace.stopped_at {
+            Some(index) => {
+                assert_eq!(
+                    index as usize + 1,
+                    trace.windows as usize,
+                    "the trace ends at the decision"
+                );
+                let last = trace.llr[index as usize];
+                match trace.crossing {
+                    "upper" => assert!(last >= trace.upper, "{last} against A = {}", trace.upper),
+                    "lower" => assert!(last <= trace.lower, "{last} against B = {}", trace.lower),
+                    other => panic!("a stopped trace crosses {other}"),
+                }
+            }
+            None => assert_eq!(trace.crossing, "none", "undecided is not a crossing"),
+        }
+
+        // The counts this trace reads are the scene's own, and they are the same
+        // counts the scan saw: a peak outside the field would be a different
+        // dataset's answer.
+        let scan = core.scan("counts", &[1.0, 2.0], false).expect("scan");
+        assert_eq!(
+            scan.voxel, trace.voxel,
+            "the trace is about the scan's peak"
+        );
+
+        // The bounds are coded refusals rather than panics.
+        assert_eq!(
+            core.sprt("counts", &[1.0], 1)
+                .expect_err("one window is not a sequence")
+                .code,
+            "windows"
+        );
+        assert_eq!(
+            core.sprt("counts", &[1.0], MAX_SPRT_WINDOWS + 1)
+                .expect_err("too many windows")
+                .code,
+            "windows"
+        );
+        assert_eq!(
+            core.sprt("nope", &[1.0, 2.0], 8)
+                .expect_err("unknown counts")
+                .code,
+            "unknown_counts"
         );
     }
 

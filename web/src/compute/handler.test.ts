@@ -36,6 +36,25 @@ class FakeCore implements ComputeCore {
   failure: unknown = null;
   eventTracks = new Float32Array(9 * 3);
   eventCounts = new Uint32Array([2, 1]);
+  srtLlr = new Float32Array([0, -0.4, -0.9, -3.1]);
+  srtStopped: number | undefined = 3;
+  srtCrossing = 'lower';
+
+  sprt(countsKey: string, scalesVoxels: number[], windows: number) {
+    this.throwIfFailing();
+    this.calls.push(`sprt ${countsKey} ${scalesVoxels.join(',')} ${windows}`);
+    return {
+      llr: this.srtLlr,
+      upper: 15.09,
+      lower: -2.87,
+      stoppedAt: this.srtStopped,
+      crossing: this.srtCrossing,
+      windowS: 150,
+      windows: 4,
+      voxel: 529,
+      alpha: 0.83,
+    };
+  }
 
   eventMc(systemKey: string, seed: bigint, tracks: number) {
     this.throwIfFailing();
@@ -546,6 +565,63 @@ test('a stage still without an entry point is an error event, not a thrown excep
   assert.equal(code, 'unimplemented');
   assert.match(message, /PSF/);
   assert.deepEqual(core.calls, [], 'the core is never called');
+});
+
+test('SPRT transfers the trace and reports the boundary it reached', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('SPRT', { countsKey: 'counts-key', scalesVoxels: [1, 2], windows: 4 }),
+  );
+
+  const { result, transfer } = asResult<{
+    llr: Float32Array;
+    upper: number;
+    lower: number;
+    stoppedAt: number | null;
+    crossing: string;
+    windows: number;
+    voxel: number;
+    alpha: number;
+  }>(event);
+  assert.equal(result.llr, core.srtLlr, 'the trace crosses by reference, not as JSON');
+  assert.deepEqual(transfer, [core.srtLlr.buffer], 'its buffer travels, not a copy');
+  assert.equal(result.stoppedAt, 3, 'the crossing window');
+  assert.equal(result.crossing, 'lower');
+  assert.ok(result.upper > result.lower, 'the band has an inside');
+  assert.equal(result.voxel, 529, 'the trace names the peak it is about');
+  assert.equal(result.alpha, 0.83);
+  assert.deepEqual(core.calls, ['sprt counts-key 1,2 4']);
+});
+
+test('an undecided SPRT stream crosses as null, not as window zero', () => {
+  const core = new FakeCore();
+  core.srtStopped = undefined;
+  core.srtCrossing = 'none';
+  const event = handleTask(
+    core,
+    request('SPRT', { countsKey: 'counts', scalesVoxels: [1], windows: 4 }),
+  );
+
+  const { result } = asResult<{ stoppedAt: number | null; crossing: string }>(event);
+  // A wasm `Option<u32>` getter is absent rather than null. Reading it as zero
+  // would report a decision at the first window, which is the mistake the
+  // sequential test exists to avoid.
+  assert.equal(result.stoppedAt, null);
+  assert.equal(result.crossing, 'none');
+});
+
+test('a crossing the protocol does not name is an error, not a drawn boundary', () => {
+  const core = new FakeCore();
+  core.srtCrossing = 'sideways';
+  const event = handleTask(
+    core,
+    request('SPRT', { countsKey: 'counts', scalesVoxels: [1], windows: 4 }),
+  );
+
+  const { code, message } = asError(event);
+  assert.equal(code, 'compute');
+  assert.match(message, /sideways/);
 });
 
 test('EVENT_MC transfers the packed tracks and their histogram', () => {
