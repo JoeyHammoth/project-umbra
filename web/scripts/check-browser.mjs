@@ -25,7 +25,14 @@ const webRoot = path.resolve(import.meta.dirname, '..');
 const explicitUrl = process.argv[2];
 const previewPort = Number(process.env.PREVIEW_PORT ?? 4174);
 const url = explicitUrl ?? `http://127.0.0.1:${previewPort}/project-umbra/`;
-const port = Number(process.env.CDP_PORT ?? 9222);
+/**
+ * Chrome's own stderr, kept whole so a launch that never listens says why.
+ *
+ * Unlike `logLines`, this is not filtered: the DevTools endpoint Chrome picks is
+ * one of these lines, and it is the only reliable statement of where the browser
+ * is listening.
+ */
+const launchLog = [];
 const profile = mkdtempSync(path.join(tmpdir(), 'umbra-chrome-'));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -143,20 +150,42 @@ const diagnostics = (client, logLines) =>
   [...client.consoleLines, ...logLines].map((line) => `  console: ${line}`).join('\n') ||
   '  (no console output)';
 
+/**
+ * The DevTools endpoint Chrome reports, whatever port it bound.
+ *
+ * Read from the log rather than assumed: a port another browser instance
+ * half-holds makes Chrome bind `[::1]` or fall back, and a check that hard-codes
+ * `127.0.0.1:9222` then reports "no page target" while the browser is running
+ * perfectly. `--remote-debugging-port=0` lets the browser choose, so a stale
+ * socket cannot decide whether this check passes.
+ */
+async function devtoolsUrl() {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const line = launchLog.find((entry) => entry.startsWith('DevTools listening on '));
+    if (line) return line.slice('DevTools listening on '.length).trim();
+    await sleep(100);
+  }
+  throw new Error(
+    `Chrome never printed a DevTools endpoint\n${launchLog.slice(-10).join('\n')}`,
+  );
+}
+
 /** The page target Chrome opens at startup. */
-async function pageTarget() {
+async function pageTarget(devtools) {
+  const { host } = new URL(devtools);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const targets = await response.json();
+      const targets = await (await fetch(`http://${host}/json/list`)).json();
       const page = targets.find((target) => target.type === 'page');
       if (page) return page;
     } catch {
-      // Chrome is not listening yet.
+      // Chrome is not serving its target list yet.
     }
     await sleep(200);
   }
-  throw new Error('Chrome never exposed a page target');
+  throw new Error(
+    `Chrome never exposed a page target\n${launchLog.slice(-10).join('\n')}`,
+  );
 }
 
 /** A minimal CDP client over Node's built-in WebSocket. */
@@ -222,7 +251,9 @@ async function main() {
       '--v=1',
       // Sandboxing needs a non-root user namespace; a root container has none.
       ...(isRoot ? ['--no-sandbox'] : []),
-      `--remote-debugging-port=${port}`,
+      // Port 0: the browser picks a free port and reports it, so a socket
+      // another instance half-holds cannot make this check fail.
+      '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       'about:blank',
     ],
@@ -230,12 +261,14 @@ async function main() {
   );
   chrome.stderr.on('data', (chunk) => {
     for (const line of String(chunk).split('\n')) {
+      if (!line.trim()) continue;
+      launchLog.push(line.trim());
       if (/CONSOLE|Uncaught|TypeError/.test(line)) logLines.push(line.trim());
     }
   });
 
   try {
-    const target = await pageTarget();
+    const target = await pageTarget(await devtoolsUrl());
     const client = connect(target.webSocketDebuggerUrl);
     await client.open;
     await client.send('Runtime.enable');
