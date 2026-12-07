@@ -1031,8 +1031,170 @@ async function main() {
       );
     }
 
+    // A keyboard path is the last thing a pointer-driven check can see: every
+    // control above was reached with a synthesised mouse event or a DOM call, so
+    // a page that no tab key ever reaches would still pass all of them. Focus
+    // emulation makes headless Chrome deliver key events to the page rather than
+    // to a window that does not exist.
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    const press = async (key, code, keyCode, modifiers = 0, times = 1) => {
+      for (let step = 0; step < times; step += 1) {
+        await client.send('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown',
+          key,
+          code,
+          windowsVirtualKeyCode: keyCode,
+          nativeVirtualKeyCode: keyCode,
+          modifiers,
+        });
+        await client.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key,
+          code,
+          windowsVirtualKeyCode: keyCode,
+          nativeVirtualKeyCode: keyCode,
+          modifiers,
+        });
+        await sleep(25);
+      }
+    };
+    // The recorder listens rather than polls: `activeElement` after each press
+    // would miss a stop that received focus and moved on inside the same task.
+    await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        window.__focus = [];
+        document.addEventListener('focusin', (event) => {
+          const el = event.target;
+          window.__focus.push({
+            tag: el.tagName.toLowerCase(),
+            testid: el.dataset?.testid ?? '',
+            type: el.getAttribute?.('type') ?? '',
+            text: (el.textContent ?? '').trim().slice(0, 40),
+            attached: document.contains(el),
+          });
+        }, true);
+        return true;
+      })()`,
+      returnByValue: true,
+    });
+    await press('Tab', 'Tab', 9, 0, 40);
+    const travelled = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const active = document.activeElement;
+        return {
+          stops: window.__focus,
+          atEnd: {
+            tag: active?.tagName.toLowerCase() ?? 'none',
+            attached: active ? document.contains(active) : false,
+            body: active === document.body,
+          },
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const keyboard = travelled.result?.result?.value;
+    const stops = keyboard?.stops ?? [];
+    if (stops.length < 8) {
+      throw new Error(
+        `the tab key moved focus ${stops.length} times, so the page is not keyboard reachable\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    const detached = stops.filter((stop) => !stop.attached || stop.tag === 'body');
+    if (detached.length > 0) {
+      throw new Error(
+        `focus landed on ${detached.length} detached or body stops: ` +
+          `${JSON.stringify(detached.slice(0, 3))}`,
+      );
+    }
+    // The three kinds of control the path has to cross. A sequence that never
+    // reaches one of them is a path that stops short, even if it is long.
+    const reachedRange = stops.some((stop) => stop.tag === 'input' && stop.type === 'range');
+    const reachedButton = stops.some((stop) => stop.tag === 'button');
+    const reachedSelect = stops.some((stop) => stop.tag === 'select');
+    if (!(reachedRange && reachedButton && reachedSelect)) {
+      throw new Error(
+        `the tab path reaches range=${reachedRange}, button=${reachedButton}, ` +
+          `select=${reachedSelect}; it must cross all three`,
+      );
+    }
+    if (keyboard.atEnd.body || !keyboard.atEnd.attached) {
+      throw new Error(
+        `after 40 tabs focus sits on <${keyboard.atEnd.tag}>, outside the document`,
+      );
+    }
+    // Reversibility: Shift+Tab then Tab must land back on the same control. A
+    // trap that only moves forward would pass the sequence and fail this.
+    await press('Tab', 'Tab', 9, 8, 1);
+    const reversed = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.activeElement;
+        return { tag: el?.tagName.toLowerCase() ?? 'none', testid: el?.dataset?.testid ?? '', text: (el?.textContent ?? '').trim().slice(0, 40) };
+      })()`,
+      returnByValue: true,
+    });
+    const back = reversed.result?.result?.value;
+    await press('Tab', 'Tab', 9, 0, 1);
+    const forward = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const el = document.activeElement;
+        return { tag: el?.tagName.toLowerCase() ?? 'none', testid: el?.dataset?.testid ?? '', text: (el?.textContent ?? '').trim().slice(0, 40) };
+      })()`,
+      returnByValue: true,
+    });
+    const again = forward.result?.result?.value;
+    // The whole descriptor, not just the tag: two adjacent buttons share a tag,
+    // and a path that skipped one of them would pass a tag-level comparison.
+    const before = stops[stops.length - 1];
+    const same = (a, b) => a?.tag === b.tag && a?.testid === b.testid && a?.text === b.text;
+    if (back.tag === 'body' || !same(again, before)) {
+      throw new Error(
+        `Shift+Tab then Tab did not retrace the path: expected ${JSON.stringify(before)}, ` +
+          `Shift+Tab went to ${JSON.stringify(back)} and Tab returned ${JSON.stringify(again)}`,
+      );
+    }
+    // And the control must *do* something from the keyboard. ArrowRight on the
+    // exposure slider is the smallest real path: a range that only responds to
+    // `input` events from a mouse would leave its value where it was.
+    const operated = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const slider = document.querySelector('.exposure input[type="range"]');
+        if (!slider) return { found: false };
+        const output = slider.closest('label')?.querySelector('output');
+        slider.focus();
+        const before = slider.value;
+        const readout = output?.textContent ?? '';
+        return { found: true, before, readout, low: Number(slider.min) };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const slider = operated.result?.result?.value;
+    if (!slider?.found) {
+      throw new Error('the page has no exposure slider to drive by keyboard');
+    }
+    await press('ArrowRight', 'ArrowRight', 39, 0, 1);
+    const shiftedExposure = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const slider = document.querySelector('.exposure input[type="range"]');
+        return { after: slider.value, readout: slider.closest('label')?.querySelector('output')?.textContent ?? '' };
+      })()`,
+      returnByValue: true,
+    });
+    const exposureMoved = shiftedExposure.result?.result?.value;
+    if (!(Number(exposureMoved.after) > Number(slider.before))) {
+      throw new Error(
+        `ArrowRight left the exposure at ${exposureMoved.after} (was ${slider.before})`,
+      );
+    }
+    if (exposureMoved.readout === slider.readout) {
+      throw new Error(
+        `the exposure output still reads ${JSON.stringify(exposureMoved.readout)} after the keypress`,
+      );
+    }
+
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
