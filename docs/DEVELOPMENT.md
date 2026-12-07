@@ -101,6 +101,12 @@ cargo run -p umbra-cli --release -- sbc --engine a2 --draws 100 --posterior 100 
     --seed 7 --report docs/calibration/sbc-a2-2d.md
 cargo run -p umbra-cli --release -- bootstrap --engine a2 --datasets 40 \
     --replicates 60 --seed 7 --report docs/calibration/bootstrap-a2-2d.md
+
+# The field posterior A11 was waiting for: HMC on A2's own potential. The step
+# size matters more than it looks — 2 000 draws per voxel converge, and 400
+# reports `R̂` 1.000 while fitting the data 5 900 nats worse than the truth.
+cargo run -p umbra-cli --release -- posterior --datasets 3 --steps 6000 \
+    --thin 3 --warmup 1000 --report docs/calibration/posterior-l0.md
 bash tools/sbc-verdict.sh docs/calibration/sbc-a2-2d.md   # the gate reads this line
 
 # The same bootstrap with the exact Huber curvature instead of the majoriser the

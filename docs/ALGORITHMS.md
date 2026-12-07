@@ -15,7 +15,7 @@ data, with each method's failure mode visible. ★ marks the distinctive items.
 | A8 ★ | Sequential GLR / mixture-SPRT, `t_5σ ≈ 25/r` | `umbra-stats` | `sprt` implemented: mixture LLR over the bank, Wald boundaries, stopping trace and the stopping-time forecast; the trace crosses the wasm boundary as one `Float32Array` (`SPRT`) and the page draws it |
 | A9 ★ | Bayesian-optimal design, monotone-submodular greedy placement | `umbra-design` | pose oracle, greedy plan and worst-case rule; 500 candidates in 0.80 s |
 | A10 ★ | Fisher sensitivity, local PSF, stochastic probing, inverse-iteration modes, coverage roses | `umbra-vis` | all five views implemented and tested; PSF < 50 ms/voxel |
-| A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; both maps cross the wasm boundary (`UNCERTAINTY` with `replicates`), and the page reports their disagreement; the recorded campaign says the bars are too narrow (see §A11) |
+| A11 | Laplace/Fisher covariance, parametric bootstrap, SBC | `umbra-stats` | Fisher σ map, bootstrap and SBC implemented; both maps cross the wasm boundary (`UNCERTAINTY` with `replicates`), and the page reports their disagreement; the recorded campaign says the bars are too narrow, and the field posterior that criterion was waiting for now exists and fails its *shape* while covering at 68.27% (see §A11) |
 | A12 | Event-level muon Monte Carlo | `umbra-physics` | `event_mc` implemented: cut-flux-weighted cell choice, energy drawn from `Φ(>E)`, survival against `E_min(X)`; 10⁶ events match λ at χ² 23.1/14 (p = 0.059); 65 536 events in 93 ms |
 | A13 ★ | Amortised SBI (NPE) via ONNX, validated with SBC/TARP | offline + `umbra-infer` | not started (stretch) |
 
@@ -200,6 +200,46 @@ line (`bootstrap-width-verdict`, read by `tools/width-verdict.sh` the way
 the miss rather than as a correction to apply. #108 stays open on this row: what
 the restatement buys is a bar that names the object a replacement posterior has
 to be, instead of a bar that only a different kind of measurement could reach.
+
+**The object now exists, and it says the reference is the wrong one.**
+`umbra_stats::posterior` samples the field itself — Hamiltonian Monte Carlo on
+exactly the potential A2 minimises, `β TV_ε(ρ) − Σ (y ln λ − λ)` over L0, with a
+dual-averaged step size — and is validated before it is trusted: against a
+brute-force posterior for one voxel and for two coupled ones, against a finite
+difference of its own gradient at every site including the Huber kink, and
+against the closed-form quartiles of the box with no data and no penalty. `umbra
+posterior` runs it on the campaign's scene
+([`docs/calibration/posterior-l0.md`](calibration/posterior-l0.md), 3 datasets ×
+2 000 draws per voxel, 16.2 s/chain on the recording machine).
+
+On the seven points of that report: coverage **69.0%** [66.9, 70.1] with 68.27%
+inside it, split-`R̂` **1.000**, acceptance 0.86, and a sampled mean whose Poisson
+NLL is **2.3 nats better** than the truth's — so this is the posterior and not a
+corner of it. The Laplace map evaluated at that same mean covers **68.8%**, which
+is the first evidence here that the local approximation is good on this scene and
+that the recorded failure is the *bootstrap pipeline*, not the curvature.
+
+The criterion's own row then fails on the exact posterior: the 16th/50th/84th
+percentiles of `r` are **0.191 / 0.669 / 1.370** against the half-normal's 0.500 /
+0.674 / 1.000. The median matches to 1%, the inner sixth is 2.6× too narrow and
+the upper sixth 1.4× too wide. That is not the sampler's error to fix: a Huber–TV
+prior holds most voxels in long flat runs and leaves a few nearly free, so the
+marginal is sharply peaked with heavy tails and `r` inherits them. The half-normal
+is a Gaussian posterior's shape, this model does not have one, and so #108's first
+criterion as written cannot be met by any correct method on it — the bootstrap's
+12× was measured against a reference the model lacks. What the sampler buys is the
+row the criterion should have been stated against, which the report now computes
+from the exact posterior rather than from an estimate.
+
+Two things had to be right before that could be read at all, and both are now
+measured rather than assumed. Convergence: at 400 trajectories the same campaign
+reports `R̂` 0.999 with a mean fitting **5 900 nats** worse than the truth — two
+chains that share a start, a metric and a valley agree with each other and not
+with the data — so the verdict gates on that fit as well as on `R̂`, and 2 000
+trajectories still miss it (4 700 nats). The scene: its mean optical depth is
+**4 369**, so `exp(−τ)` is zero in every float the pipeline carries and most rays
+are opaque and carry no gradient; only rays whose ρ has not yet saturated
+constrain anything. The campaign reports the depth beside the fit for that reason.
 
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.

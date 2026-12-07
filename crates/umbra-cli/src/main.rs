@@ -72,6 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("sbc") => campaign::sbc(&args),
         Some("bootstrap") => campaign::bootstrap(&args),
+        Some("posterior") => campaign::posterior(&args),
         Some("selftest") | None => {
             let scene = flag(&args, "--scene").unwrap_or_else(|| PathBuf::from(DEFAULT_SCENE));
             selftest(&scene)
