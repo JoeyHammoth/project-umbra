@@ -54,7 +54,7 @@ if [ -z "$line" ]; then
 fi
 
 for field in model beta datasets coverage low high contains_nominal rhat nll_excess \
-    tau tau_truth fits mixed width_p16 width_p50 width_p84 gaussian_ok; do
+    tau tau_truth fits mixed width_p16 width_p50 width_p84 width_ok gaussian_ok; do
     case " $line " in
         *" $field="*) ;;
         *)

@@ -11,7 +11,7 @@ The Laplace map is the curvature of the posterior at an estimate. This campaign 
 | Datasets | 3 |
 | Draws per voxel | 2000 |
 | Seed | `0xb` |
-| Cost | 138.1 s total |
+| Cost | 122.5 s total |
 | Voxels | 641 observable of 1024 |
 
 ## Does the chain mix?
@@ -71,6 +71,6 @@ The sampled mean's Poisson NLL differs from the truth's by -2.3 nats, at mean op
 
 
 <!-- sampled-width-verdict engine=sampled ref=sampled p16=0.191 p50=0.669 p84=1.370 factor=1.00 width_ok=true -->
-<!-- posterior-verdict model=l0 beta=1000 datasets=3 coverage=0.6895 low=0.6685 high=0.7098 contains_nominal=true rhat=1.000 nll_excess=-2.3 tau=4369.10 tau_truth=4367.30 fits=true mixed=true width_p16=0.191 width_p50=0.669 width_p84=1.370 gaussian_ok=false -->
+<!-- posterior-verdict model=l0 beta=1000 datasets=3 coverage=0.6895 low=0.6685 high=0.7098 contains_nominal=true rhat=1.000 nll_excess=-2.3 tau=4369.10 tau_truth=4367.30 fits=true mixed=true width_p16=0.191 width_p50=0.669 width_p84=1.370 width_ok=true gaussian_ok=false -->
 
 Reproduced by `cargo run --release -p umbra-cli -- posterior --scene web/src/scenes/default.json --datasets 3 --steps 6000 --leapfrogs 12 --warmup 1000 --thin 3 --beta 1000 --seed 11 --report docs/calibration/posterior-l0.md`.

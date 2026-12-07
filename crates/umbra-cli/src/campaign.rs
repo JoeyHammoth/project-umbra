@@ -1381,7 +1381,7 @@ fn posterior_document(
         }
     ));
     out.push_str(&format!(
-        "<!-- posterior-verdict model=l0 beta={:.0} datasets={} coverage={:.4} low={:.4} high={:.4} contains_nominal={} rhat={:.3} nll_excess={:.1} tau={:.2} tau_truth={:.2} fits={} mixed={} width_p16={:.3} width_p50={:.3} width_p84={:.3} gaussian_ok={} -->\n",
+        "<!-- posterior-verdict model=l0 beta={:.0} datasets={} coverage={:.4} low={:.4} high={:.4} contains_nominal={} rhat={:.3} nll_excess={:.1} tau={:.2} tau_truth={:.2} fits={} mixed={} width_p16={:.3} width_p50={:.3} width_p84={:.3} width_ok={} gaussian_ok={} -->\n",
         prior.beta,
         datasets,
         sampled.0,
@@ -1397,6 +1397,7 @@ fn posterior_document(
         ratio.0,
         ratio.1,
         ratio.2,
+        map_ok,
         gaussian
     ));
     out.push_str(&format!(
