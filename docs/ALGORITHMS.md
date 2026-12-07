@@ -155,6 +155,30 @@ is invisible to a bootstrap of the same pipeline, and no interval arithmetic can
 repair it. That settles which half to attack: the posterior, which is A7's
 sampler's job and the harness's next subject.
 
+**How far the bars are, not only whether they cover.** A coverage rate is one
+threshold on `r = |ρ̂ − ρ_true| / σ̂`, so it cannot say whether the map is 10% or
+ten times too narrow. The campaign now records the whole ratio
+([`docs/calibration/bootstrap-a2-2d-ratio.md`](calibration/bootstrap-a2-2d-ratio.md),
+30 datasets × 250 replicates, seed 13, 641 observable voxels, 14.9 ms/replicate,
+112.2 s): coverage **8.4%** [8.1, 8.7], and the ratio's 16th/50th/84th percentiles
+are **2.41 / 8.07 / 23.85**. A Gaussian posterior of the right width would put
+those at 0.500 / 0.674 / 1.000, because that is the distribution of `|Z|`, so the
+bars would have to be **12.0×** wider for their own claim to hold. The fresh seed
+and the 30 × 250 size settle the question the earlier runs left open — the
+interval is nowhere near 0.6827, and this is not a fluctuation.
+
+The shape matters more than the factor. The observed `p16/p50` is 0.30 where the
+half-normal's is 0.74: the errors are far more tail-heavy than a Gaussian, so a
+single 12× stretch would buy the rate at the median while leaving the inner
+sixth too wide and the upper eighth too narrow. Neither a fitted scale nor a
+shift is a repair — #136 already measured that every replicate shares the miss —
+which is why the campaign stops at recording the factor rather than applying it.
+What would move the number is a posterior that is not a local Gaussian statement
+about the likelihood. A7's ensemble sampler is not that instrument: it samples
+nine void parameters (`umbra_infer::sampler::Problem`), not a 641-voxel field, so
+it cannot refit a voxel map and the campaign's `--engine a7` still refuses rather
+than running A2 under another name.
+
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.
 
