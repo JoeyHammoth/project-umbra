@@ -86,7 +86,59 @@ export function clipSegment(
   return [x0 + enter * dx, y0 + enter * dy, x0 + leave * dx, y0 + leave * dy];
 }
 
-/** Energy at which the rain's colour ramp saturates, in GeV. */
+/** One track as a pixel-space segment, for the static rung. */
+export interface RainSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /** 0 to 1, energy over the ceiling: the same brightness `paintRain` uses. */
+  brightness: number;
+}
+
+/**
+ * The sample as pixel-space segments, for a browser with no canvas context.
+ *
+ * Same projection, same clip, same brightness as `paintRain`, so the static
+ * picture is the animated one's last frame rather than a second drawing of the
+ * scene that could disagree with it. `limit` caps the work and the SVG's size:
+ * a reader who needs every track has the animated panel or the 3D chunk.
+ */
+export function staticSegments(
+  tracks: ArrayLike<number>,
+  stride: number,
+  geometry: RainGeometry,
+  limit = 600,
+  ceiling = ENERGY_CEILING_GEV,
+): RainSegment[] {
+  const { width, height, origin, h } = geometry;
+  if (stride < 9) throw new Error(`stride ${stride} cannot hold a track`);
+  const count = Math.floor(tracks.length / stride);
+  const length = (width + height) * 2;
+  const segments: RainSegment[] = [];
+  const every = Math.max(1, Math.ceil(count / Math.max(1, limit)));
+  for (let index = 0; index < count; index += every) {
+    const track = trackAt(tracks, stride, index);
+    const [ox, oy] = track.origin;
+    const [dx, dz] = track.direction;
+    const x0 = (ox - origin[0]) / h;
+    const y0 = height - (oy - origin[1]) / h;
+    const px = (dx * length) / h;
+    const py = (-dz * length) / h;
+    if (px === 0 && py === 0) continue;
+    const clipped = clipSegment(x0, y0, px, py, width, height);
+    if (!clipped) continue;
+    segments.push({
+      x1: clipped[0],
+      y1: clipped[1],
+      x2: clipped[2],
+      y2: clipped[3],
+      brightness: Math.min(1, Math.max(0, track.energyGev / ceiling)),
+    });
+  }
+  return segments;
+}
+
 export const ENERGY_CEILING_GEV = 20;
 
 /**

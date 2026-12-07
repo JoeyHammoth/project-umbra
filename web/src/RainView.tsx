@@ -16,9 +16,9 @@
  * the finished picture in one pass — the same information, no movement.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { paintRain } from './rain.ts';
+import { paintRain, staticSegments } from './rain.ts';
 import type { RainGeometry } from './rain.ts';
 
 export interface RainViewProps {
@@ -60,11 +60,20 @@ export function RainView({
   const [frameMs, setFrameMs] = useState<number | null>(null);
   const [frames, setFrames] = useState(0);
   const [complete, setComplete] = useState(false);
+  const [staticOnly, setStaticOnly] = useState(false);
 
   useEffect(() => {
     const element = canvas.current;
-    const context = element?.getContext('2d');
-    if (!element || !context) return;
+    if (!element) return;
+    const context = element.getContext('2d');
+    if (!context) {
+      // The last rung: no WebGL, and no 2D context either. The sample is drawn
+      // as static segments rather than lost, which is the picture a browser that
+      // can lay out an SVG but draw nothing else still shows.
+      setStaticOnly(true);
+      setComplete(true);
+      return;
+    }
     context.clearRect(0, 0, element.width, element.height);
     setDrawn(0);
     setFrameMs(null);
@@ -121,21 +130,49 @@ export function RainView({
     };
   }, [tracks, stride, geometry.width, geometry.height, geometry.h, geometry.origin]);
 
+  const staticLines = useMemo(
+    () => (staticOnly && tracks ? staticSegments(tracks, stride, geometry) : []),
+    [staticOnly, tracks, stride, geometry.width, geometry.height, geometry.h, geometry.origin],
+  );
   const fraction = generated > 0 ? survivors / generated : 0;
   return (
     <figure className="rain">
-      <canvas
-        ref={canvas}
-        data-testid="rain"
-        data-drawn={drawn}
-        data-survivors={survivors}
-        data-frames={frames}
-        data-frame-ms={frameMs ?? ''}
-        data-complete={complete}
-        width={geometry.width}
-        height={geometry.height}
-        aria-label={`Muon rain: ${survivors} muons of ${generated} drawn reached a detector, ${drawn} of them drawn crossing the scene.`}
-      />
+      {staticOnly ? (
+        <svg
+          data-testid="rain-static"
+          data-tracks={staticLines.length}
+          data-survivors={survivors}
+          viewBox={`0 0 ${geometry.width} ${geometry.height}`}
+          aria-label={`Muon rain: ${survivors} muons of ${generated} drawn reached a detector, ${staticLines.length} drawn as static lines because this browser offered no canvas context.`}
+        >
+          {staticLines.map((line, index) => (
+            <line
+              // One line per sampled track, in draw order: the key is its index
+              // in that sample and the set does not change without a new sample.
+              key={index}
+              x1={line.x1}
+              y1={line.y1}
+              x2={line.x2}
+              y2={line.y2}
+              strokeWidth={0.4}
+              stroke={`rgba(150, 210, 255, ${(0.25 + 0.75 * line.brightness).toFixed(3)})`}
+            />
+          ))}
+        </svg>
+      ) : (
+        <canvas
+          ref={canvas}
+          data-testid="rain"
+          data-drawn={drawn}
+          data-survivors={survivors}
+          data-frames={frames}
+          data-frame-ms={frameMs ?? ''}
+          data-complete={complete}
+          width={geometry.width}
+          height={geometry.height}
+          aria-label={`Muon rain: ${survivors} muons of ${generated} drawn reached a detector, ${drawn} of them drawn crossing the scene.`}
+        />
+      )}
       <figcaption>
         {generated === 0
           ? 'Waiting for the muon sample…'
@@ -143,6 +180,9 @@ export function RainView({
         {frameMs === null
           ? ''
           : `Each frame painted in ${frameMs.toFixed(1)} ms (median of ${frames}); that is this renderer's cost on this machine, not a frame rate on a device.`}{' '}
+        {staticOnly
+          ? 'This browser offered no canvas context, so the tracks are drawn once as static lines rather than animated. '
+          : ''}
         {generated > 0 ? `The sample took ${Math.round(ms)} ms, round trip.` : ''}
       </figcaption>
     </figure>

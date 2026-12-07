@@ -17,7 +17,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -1283,6 +1283,8 @@ async function main() {
               p95: Number(node.dataset.p95),
               gap50: Number(node.dataset.gapP50),
               gap95: Number(node.dataset.gapP95),
+              renderer:
+                document.querySelector('[data-testid="rain3d"]')?.dataset.renderer ?? '',
               text: node.textContent ?? '',
             };
           }
@@ -1318,6 +1320,33 @@ async function main() {
     }
     if (!perfRun.text.includes('#23')) {
       throw new Error(`the recorder does not say where its number goes: ${perfRun.text.slice(0, 160)}`);
+    }
+
+    // A runner's frame cost is recorded and not enforced. A shared runner is not
+    // a controlled machine, so a threshold here would measure the fleet rather
+    // than the commit; one appended line per run is what turns those numbers
+    // into a series someone can read a trend out of.
+    if (process.env.PERF_RECORD) {
+      const record = process.env.PERF_RECORD;
+      mkdirSync(path.dirname(record), { recursive: true });
+      appendFileSync(
+        record,
+        `${JSON.stringify({
+          at: new Date().toISOString(),
+          runner: process.env.RUNNER_NAME ?? '',
+          commit: process.env.GITHUB_SHA ?? '',
+          renderer: perfRun.renderer,
+          frames: perfRun.frames,
+          paintP50Ms: perfRun.p50,
+          paintP95Ms: perfRun.p95,
+          gapP50Ms: perfRun.gap50,
+          gapP95Ms: perfRun.gap95,
+        })}\n`,
+      );
+      console.log(
+        `perf: paint p50 ${String(perfRun.p50)} ms, p95 ${String(perfRun.p95)} ms, ` +
+          `gap ${String(perfRun.gap50)} ms on ${perfRun.renderer || 'this renderer'}`,
+      );
     }
 
     // The 2D fallback is the branch a browser without WebGL takes, and the
@@ -1394,8 +1423,72 @@ async function main() {
       );
     }
 
+    // The last rung of the chain: no WebGL, and no 2D context for the rain
+    // canvas either. The sample is drawn once as static SVG segments, which is
+    // what a browser that can lay out but not draw still shows. `getContext` is
+    // patched for that one canvas so the rest of the page keeps its own, which
+    // is also the difference between testing this rung and testing the page with
+    // every canvas broken.
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const original = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+          const name = String(kind);
+          if (name.startsWith('webgl')) return null;
+          if (name === '2d' && this.dataset && this.dataset.testid === 'rain') return null;
+          return original.call(this, kind, ...rest);
+        };
+      })();`,
+    });
+    await client.send('Page.navigate', { url });
+    const staticRun = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 400; attempt += 1) {
+          const node = document.querySelector('[data-testid="rain-static"]');
+          if (node && Number(node.dataset.tracks) > 0) {
+            return {
+              found: true,
+              tracks: Number(node.dataset.tracks),
+              lines: node.querySelectorAll('line').length,
+              geometry: Boolean(document.querySelector('[data-testid="rain3d"]')),
+              canvas: Boolean(document.querySelector('canvas[data-testid="rain"]')),
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          rain: Boolean(document.querySelector('canvas[data-testid="rain"]')),
+          status: document.querySelector('[data-testid="build-status"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const lastResort = staticRun.result?.result?.value;
+    if (!lastResort?.found) {
+      throw new Error(
+        `with no WebGL and no 2D context the rain drew no static lines (canvas=${String(
+          lastResort?.rain,
+        )}, status: ${String(lastResort?.status).slice(0, 200)})\n` + diagnostics(client, logLines),
+      );
+    }
+    if (lastResort.geometry) {
+      throw new Error('the 3D chunk was drawn with no WebGL context available');
+    }
+    if (lastResort.canvas) {
+      throw new Error('the rain canvas stayed mounted after its context was refused');
+    }
+    if (lastResort.lines !== lastResort.tracks) {
+      throw new Error(
+        `the static rung reports ${String(lastResort.tracks)} tracks but draws ${String(
+          lastResort.lines,
+        )} lines`,
+      );
+    }
+
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
