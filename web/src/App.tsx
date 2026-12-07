@@ -275,8 +275,14 @@ export function App() {
   // Zero keeps the page's default cost; the button re-runs one task because
   // everything upstream of `UNCERTAINTY` shares its content key.
   const [bootstrapReplicates, setBootstrapReplicates] = useState(0);
-  /** Whether the reader asked for the exact posterior; it re-runs the pipeline. */
-  const [sampledAsked, setSampledAsked] = useState(false);
+  /**
+   * How many times the reader asked for the exact posterior; each asks again.
+   *
+   * A count rather than a flag so the button stays live once a map is on screen:
+   * a control that disappeared after use would also remove a tab stop, and the
+   * page's keyboard path is a thing the browser check measures.
+   */
+  const [sampleRuns, setSampleRuns] = useState(0);
   /** The sampled marginal, with the wait this machine actually paid for it. */
   const [sampled, setSampled] = useState<{
     sigma: Float32Array;
@@ -467,7 +473,7 @@ export function App() {
           samples: number;
           seconds: number;
         } | null = null;
-        if (sampledAsked) {
+        if (sampleRuns > 0) {
           const started = performance.now();
           const posterior = await submit({
             id: crypto.randomUUID(),
@@ -664,7 +670,7 @@ export function App() {
     };
     // A new toy count re-runs the calibration. Everything upstream shares a
     // content key, so the bus answers from cache and only the toys are computed.
-  }, [exposure, leeToys, scene, bootstrapReplicates, sampledAsked]);
+  }, [exposure, leeToys, scene, bootstrapReplicates, sampleRuns]);
 
   const shown = state.status === 'ok' ? state : null;
   // The rate the page quotes is a measurement, so it carries the interval that
@@ -755,15 +761,17 @@ export function App() {
             ) : (
               <span>
                 {'The bars stay the local approximation: a chain that fits costs seconds per voxel field, and a short one is confidently wrong. '}
-                <button
-                  type="button"
-                  data-testid="posterior-sample"
-                  onClick={() => setSampledAsked(true)}
-                >
-                  Sample the exact posterior (about 12 s)
-                </button>
               </span>
             )}
+            <button
+              type="button"
+              data-testid="posterior-sample"
+              onClick={() => setSampleRuns((runs) => runs + 1)}
+            >
+              {sampled
+                ? 'Sample again (about 12 s)'
+                : 'Sample the exact posterior (about 12 s)'}
+            </button>
             {shown.bootstrap.replicates === 0 ? (
               <button
                 type="button"
