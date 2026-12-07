@@ -633,6 +633,10 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut degenerate = 0u32;
     let mut bias_total = 0.0f64;
     let mut ratios: Vec<f32> = Vec::new();
+    // `|ρ̂ − ρ_true| / σ̂` per voxel. The coverage rate is a threshold on this
+    // quantity, and throwing the rest of the distribution away is how a report
+    // can say "7.5%" for years without saying by how much.
+    let mut error_ratios: Vec<f32> = Vec::new();
     let mut ms_per_replicate = 0.0f64;
     let mut replicate_count = 0u32;
 
@@ -670,6 +674,11 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         ms_per_replicate += map.ms_per_replicate;
         replicate_count += 1;
         let measured = coverage(&estimate, &map.sigma, &truth);
+        for ((estimate, sigma), truth) in estimate.iter().zip(&map.sigma).zip(&truth) {
+            if *sigma > 0.0 && sigma.is_finite() {
+                error_ratios.push((estimate - truth).abs() / sigma);
+            }
+        }
         inside += measured.inside;
         total += measured.total;
         unusable += measured.unusable;
@@ -745,6 +754,7 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         &fisher_map,
         &width,
         width_unusable,
+        &error_ratios,
     );
     write(&report_path, &document)?;
     println!(
@@ -758,6 +768,27 @@ pub fn bootstrap(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         report_path.display()
     );
     Ok(())
+}
+
+/// 16th/50th/84th percentile of the error-to-σ ratios, and the share above two
+/// bars.
+///
+/// A Gaussian posterior of the right width puts these at 0.500, 0.674 and 1.000
+/// (the percentiles of `|Z|`), so the report can compare the measured miss with
+/// the distribution it claims rather than only with the 68.27% threshold.
+fn error_ratio_quantiles(ratios: &[f32]) -> (f32, f32, f32, f32) {
+    if ratios.is_empty() {
+        return (f32::NAN, f32::NAN, f32::NAN, 0.0);
+    }
+    let mut sorted = ratios.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let at = |fraction: f64| {
+        let position = (fraction * (sorted.len() - 1) as f64).round() as usize;
+        sorted[position.min(sorted.len() - 1)]
+    };
+    let over_two = sorted.iter().filter(|ratio| **ratio > 2.0).count() as f32
+        / sorted.len() as f32;
+    (at(0.16), at(0.5), at(0.84), over_two)
 }
 
 /// Rate, low and high, kept together so the report cannot quote one without the
@@ -795,6 +826,7 @@ fn bootstrap_document(
     fisher: &SigmaMap,
     width: &(f64, f64, f64),
     width_unusable: u32,
+    error_ratios: &[f32],
 ) -> String {
     let constrained = fisher.sigma.iter().filter(|s| s.is_constrained()).count();
     let mut sorted = ratios.to_vec();
@@ -947,6 +979,37 @@ fn bootstrap_document(
          which is what a prior does where the data are weak; above 1 means they are too \
          narrow.\n\n",
         median
+    ));
+
+    out.push_str("## How far the bars are from covering\n\n");
+    let (ratio_16, ratio_50, ratio_84, over_two) = error_ratio_quantiles(error_ratios);
+    out.push_str(
+        "The rate above is one threshold on `r = |ρ̂ − ρ_true| / σ̂`: a voxel covers when \
+         `r ≤ 1`. The rest of that distribution says *how* far from covered it is. For a \
+         Gaussian posterior of the right width the distribution of `r = |Z|` is fixed — its \
+         16th, 50th and 84th percentiles are 0.500, 0.674 and 1.000, and 31.7% of it sits \
+         above one bar — so the measured median divided by 0.674 is the factor this σ map \
+         would have to grow by, and the spread of the same row across datasets says whether \
+         that factor is a scale error in the posterior or an accident of one draw.\n\n",
+    );
+    out.push_str("| | observed | right width |\n|---|---|---|\n");
+    out.push_str(&format!("| 16th percentile | {ratio_16:.2} | 0.500 |\n"));
+    out.push_str(&format!("| 50th percentile | {ratio_50:.2} | 0.674 |\n"));
+    out.push_str(&format!("| 84th percentile | {ratio_84:.2} | 1.000 |\n"));
+    out.push_str(&format!(
+        "| Share above one bar | {over_two:.3} | 0.683 |\n\n"
+    ));
+    out.push_str(&format!(
+        "So the bars would need to be **{:.1}×** wider for their own 68.27% claim to \
+         hold. That is a measurement of the miss, not a proposed repair: a factor fitted \
+         on this campaign's own datasets would make the criterion circular, and #136 \
+         already measured that the width is shared by every replicate — which points at \
+         the posterior the bars come from rather than at their placement.\n\n",
+        if ratio_50.is_finite() {
+            f64::from(ratio_50) / 0.674_489_75
+        } else {
+            f64::NAN
+        }
     ));
 
     out.push_str("## What a decision would need\n\n");
