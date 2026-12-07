@@ -114,6 +114,14 @@ cargo run -p umbra-cli --release -- posterior --datasets 3 --steps 6000 \
     --thin 3 --warmup 1000 --report docs/calibration/posterior-l0.md
 bash tools/sbc-verdict.sh docs/calibration/sbc-a2-2d.md   # the gate reads this line
 
+# The row above is the reference #108's width criterion is stated against, so it
+# is re-measured weekly rather than trusted. The job reads the report's machine
+# line and opens an issue when a gate moves; the recorded line is what it
+# compares with.
+bash tools/posterior-verdict.sh docs/calibration/posterior-l0.md
+bash tools/posterior-compare.sh docs/calibration/posterior-recorded.txt \
+    l0 3 true true true
+
 # The same bootstrap with the exact Huber curvature instead of the majoriser the
 # card uses. `--prior` defaults to the card's map, so a run that omits it is
 # describing the product; this one exists to say whether the curvature is what

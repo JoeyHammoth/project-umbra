@@ -161,7 +161,8 @@ ten times too narrow. The campaign now records the whole ratio
 ([`docs/calibration/bootstrap-a2-2d-ratio.md`](calibration/bootstrap-a2-2d-ratio.md),
 30 datasets × 250 replicates, seed 13, 641 observable voxels, 14.9 ms/replicate on
 the recording machine, 112.2 s; the re-run that added the width verdict below took
-41.2 ms/replicate and 311.7 s on a slower one, with every percentile identical
+22.6 ms/replicate and 171.0 s on the machine that last regenerated it, with every
+percentile identical
 because the seed fixes each draw): coverage **8.4%** [8.1, 8.7], and the ratio's
 16th/50th/84th percentiles
 are **2.41 / 8.07 / 23.85**. A Gaussian posterior of the right width would put
@@ -189,17 +190,22 @@ field, so no run of this campaign — at any size, with either curvature, with
 either interval — could move the rate onto 68.27% except by accident. A criterion
 that only a missing object can meet cannot be worked on, so it is restated as the
 shape of the same distribution: the 16th/50th/84th percentiles of `r` must sit
-within 10% of the half-normal's **0.500 / 0.674 / 1.000**, which a Gaussian
-posterior of the right width reproduces by construction. That is a harder test
-than one threshold, not an easier one — a single rate can be passed by luck and
-three percentiles cannot, and the 84th percentile *is* the rate, so anything that
-clears the row clears 68.27% too. The report carries the verdict as a machine
-line (`bootstrap-width-verdict`, read by `tools/width-verdict.sh` the way
-`sbc-verdict` is read), and the Laplace map fails it on all three percentiles
-(2.41 / 8.07 / 23.85) while the 12.0× factor stays in the report as the size of
-the miss rather than as a correction to apply. #108 stays open on this row: what
-the restatement buys is a bar that names the object a replacement posterior has
-to be, instead of a bar that only a different kind of measurement could reach.
+within 10% of the row a correct posterior on this model produces. At the time
+that row was unavailable and the half-normal's **0.500 / 0.674 / 1.000** stood in
+for it, being the shape a Gaussian posterior has by construction. The sampler then
+measured the row this model actually has (**0.191 / 0.669 / 1.370**, next
+paragraph), and that row is what the criterion is now stated against; the
+half-normal stays in the report as the Gaussian reference beside it, because the
+distance between the two rows is itself the finding. The test is a harder one
+than a single threshold — a rate can be passed by luck and three percentiles
+cannot — and the Laplace map misses the sampled row by **12.6×, 12.1× and 17.4×**
+at 2.41 / 8.07 / 23.85, which the report records as the size of the miss rather
+than as a correction to apply. Both verdicts are machine lines read by the gate
+(`bootstrap-width-verdict` by `tools/width-verdict.sh`, `posterior-verdict` by
+`tools/posterior-verdict.sh` the way `sbc-verdict` is read), so neither recorded
+row can rot silently. #108 stays open on the bootstrap's row: what the
+restatement buys is a bar that names the object a replacement posterior has to
+be, instead of a bar that only a different kind of measurement could reach.
 
 **The object now exists, and it says the reference is the wrong one.**
 `umbra_stats::posterior` samples the field itself — Hamiltonian Monte Carlo on
@@ -210,7 +216,7 @@ difference of its own gradient at every site including the Huber kink, and
 against the closed-form quartiles of the box with no data and no penalty. `umbra
 posterior` runs it on the campaign's scene
 ([`docs/calibration/posterior-l0.md`](calibration/posterior-l0.md), 3 datasets ×
-2 000 draws per voxel, 16.2 s/chain on the recording machine).
+2 000 draws per voxel, 12.5 s/chain on the machine that last regenerated it).
 
 On the seven points of that report: coverage **69.0%** [66.9, 70.1] with 68.27%
 inside it, split-`R̂` **1.000**, acceptance 0.86, and a sampled mean whose Poisson
@@ -226,10 +232,13 @@ the upper sixth 1.4× too wide. That is not the sampler's error to fix: a Huber�
 prior holds most voxels in long flat runs and leaves a few nearly free, so the
 marginal is sharply peaked with heavy tails and `r` inherits them. The half-normal
 is a Gaussian posterior's shape, this model does not have one, and so #108's first
-criterion as written cannot be met by any correct method on it — the bootstrap's
-12× was measured against a reference the model lacks. What the sampler buys is the
-row the criterion should have been stated against, which the report now computes
-from the exact posterior rather than from an estimate.
+criterion as originally written could not be met by any correct method on it —
+the bootstrap's 12× was measured against a reference the model lacks. What the
+sampler buys is the row the criterion is now stated against: **0.191 / 0.669 /
+1.370**, computed from the exact posterior rather than from an estimate. The
+bootstrap misses that row by 12.6×, 12.1× and 17.4× at 2.41 / 8.07 / 23.85, so the
+criterion is now about a reference that exists and a σ map that can be asked to
+reproduce it; the bootstrap cannot, and #108 stays open on that.
 
 Two things had to be right before that could be read at all, and both are now
 measured rather than assumed. Convergence: at 400 trajectories the same campaign
@@ -240,6 +249,21 @@ trajectories still miss it (4 700 nats). The scene: its mean optical depth is
 **4 369**, so `exp(−τ)` is zero in every float the pipeline carries and most rays
 are opaque and carry no gradient; only rays whose ρ has not yet saturated
 constrain anything. The campaign reports the depth beside the fit for that reason.
+
+**What the card ships, and why it is still Laplace.** The exact posterior is a
+campaign instrument, not a per-card computation, and that is a measured decision
+rather than a cost guess. A chain that fits this scene costs **12.5 s**, and the
+mixing record above says a card-sized budget cannot be substituted: at 400
+trajectories `R̂` reads 1.000 while the sampled mean fits **5 900 nats worse**
+than the truth, and 2 000 still miss it by 4 700 — two chains that share a start,
+a metric and a valley agree with each other and not with the data. A two-chain
+card computation at that size would be tens of seconds of blocking work returning
+a confidently wrong answer, which is worse than an approximation that is labelled.
+So the card keeps the Laplace bars, which are instant, and states the sampled row
+beside them: coverage **69.0% [66.9, 70.1]** and `r` at **0.191 / 0.669 / 1.370**,
+with `docs/calibration/posterior-l0.md` cited in the caption. The bars are then an
+approximation with a known distance from the object they approximate, rather than
+an interval whose quality is only in a paper.
 
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.

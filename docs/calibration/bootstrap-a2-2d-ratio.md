@@ -10,7 +10,7 @@ Counts are re-drawn from the fitted `λ̂` and the same solver refits each repli
 | Datasets | 30 |
 | Replicates each | 250 |
 | Seed | `0xd` |
-| Cost | 41.2 ms/replicate, 311.7 s total |
+| Cost | 22.6 ms/replicate, 171.0 s total |
 | Observable voxels | 641 of 1024 |
 | Fisher solve | 0 unresolved, worst residual 9.99e-7 |
 
@@ -63,20 +63,21 @@ Median ratio of bootstrap σ to Fisher σ over every covered voxel: **2.94×**. 
 
 ## How far the bars are from covering
 
-The rate above is one threshold on `r = |ρ̂ − ρ_true| / σ̂`: a voxel covers when `r ≤ 1`. The rest of that distribution says *how* far from covered it is. For a Gaussian posterior of the right width the distribution of `r = |Z|` is fixed — its 16th, 50th and 84th percentiles are 0.500, 0.674 and 1.000, and 31.7% of it sits above one bar — so the measured median divided by 0.674 is the factor this σ map would have to grow by, and the spread of the same row across datasets says whether that factor is a scale error in the posterior or an accident of one draw.
+The rate above is one threshold on `r = |ρ̂ − ρ_true| / σ̂`: a voxel covers when `r ≤ 1`. The rest of that distribution says *how* far from covered it is. The reference is the exact posterior's own row, measured by `umbra posterior` (`docs/calibration/posterior-l0.md`): 0.191 / 0.669 / 1.370. The Gaussian column beside it is what a *Gaussian* posterior of the right width would produce, and it is shown because it is where this criterion began, not because this model has that shape.
 
-| | observed | right width |
-|---|---|---|
-| 16th percentile | 2.41 | 0.500 |
-| 50th percentile | 8.07 | 0.674 |
-| 84th percentile | 23.85 | 1.000 |
-| Share above one bar | 0.859 | 0.683 |
+| | observed | sampled posterior | Gaussian |
+|---|---|---|---|
+| 16th percentile | 2.41 | 0.191 | 0.500 |
+| 50th percentile | 8.07 | 0.669 | 0.674 |
+| 84th percentile | 23.85 | 1.370 | 1.000 |
 
-So the bars would need to be **12.0×** wider for their own 68.27% claim to hold. That is a measurement of the miss, not a proposed repair: a factor fitted on this campaign's own datasets would make the criterion circular, and #136 already measured that the width is shared by every replicate — which points at the posterior the bars come from rather than at their placement.
+0.859 of this map's voxels sit above one bar, where the Gaussian reference puts 31.7%.
+
+So the bars would need to be **12.1×** wider at the median to reproduce the sampled row. That is a measurement of the miss, not a proposed repair: a factor fitted on this campaign's own datasets would make the criterion circular, and #136 already measured that the width is shared by every replicate — which points at the posterior the bars come from rather than at their placement.
 
 ## What a decision would need
 
-A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 41.2 ms each that is 1.7 min per dataset, and this report's 250 replicates give a ±6.3% interval on the spread.
+A ±2% decision on the mean spread needs 2500 replicates per dataset (`1/0.02²`). At 22.6 ms each that is 0.9 min per dataset, and this report's 250 replicates give a ±6.3% interval on the spread.
 
 ## Verdict
 
@@ -84,8 +85,8 @@ Coverage 0.084 with Wilson [0.081, 0.087]; nominal 0.6827 is outside the interva
 
 <!-- bootstrap-verdict engine=a2 datasets=30 replicates=250 coverage=0.0837 low=0.0806 high=0.0868 contains_nominal=false -->
 
-The interval's *shape* is the second criterion: the three percentiles of `r` are within 10% of the half-normal's 0.500 / 0.674 / 1.000 when a σ map has the width it claims, so a map either clears that row or records by how much it misses. This one does not. The line below is what `tools/width-verdict.sh` reads.
+The interval's *shape* is the second criterion, and its reference is the exact posterior's row: the three percentiles of `r` are within 10% of 0.191 / 0.669 / 1.370 when a σ map has the width this model's posterior has. This one does not. The half-normal row stays in the table above as the Gaussian reference, because the distance between the two rows is what the sampler measured. The line below is what `tools/width-verdict.sh` reads.
 
-<!-- bootstrap-width-verdict engine=a2 p16=2.41 p50=8.07 p84=23.85 factor=11.96 width_ok=false -->
+<!-- bootstrap-width-verdict engine=a2 p16=2.41 p50=8.07 p84=23.85 ref=sampled factor=12.06 width_ok=false -->
 
 Reproduced by `cargo run --release -p umbra-cli -- bootstrap --scene web/src/scenes/default.json --engine a2 --prior majoriser --datasets 30 --replicates 250 --seed 13 --report docs/calibration/bootstrap-a2-2d-ratio.md`.

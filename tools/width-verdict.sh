@@ -4,13 +4,19 @@
 # A11's coverage rate is one threshold on `r = |ρ̂ − ρ_true| / σ̂`, so it cannot
 # distinguish a map that is 10% too narrow from one that is 12× too narrow. The
 # campaign therefore also records the whole distribution of `r`, and the
-# criterion is that its 16th/50th/84th percentiles sit within 10% of the
-# half-normal's 0.500 / 0.674 / 1.000 — the shape a Gaussian posterior of the
-# right width has by construction.
+# criterion is that its 16th/50th/84th percentiles sit within 10% of the row the
+# exact posterior produces on this model — 0.191 / 0.669 / 1.370, measured by
+# `umbra posterior` in `docs/calibration/posterior-l0.md`.
+#
+# The report shows the half-normal's 0.500 / 0.674 / 1.000 beside that row as the
+# Gaussian reference, because the distance between the two rows is itself the
+# finding: a Huber–TV marginal is sharply peaked with heavy tails, and no correct
+# method on this model reproduces a Gaussian posterior's shape. The reference in
+# force is named in the line's `ref` field.
 #
 # The campaign writes that verdict as one machine-readable line:
 #
-#   <!-- bootstrap-width-verdict engine=a2 p16=2.41 p50=8.07 p84=23.85 factor=12.0 width_ok=false -->
+#   <!-- bootstrap-width-verdict engine=a2 p16=2.41 p50=8.07 p84=23.85 ref=sampled factor=12.1 width_ok=false -->
 #
 # Reading it out of the prose would break the next time a sentence is reworded,
 # which is the same reason `sbc-verdict.sh` exists.
@@ -37,13 +43,15 @@ fi
 
 # The line is wrapped in the source string, so join it back into one before
 # matching: a report generated from a wrapped literal is still one verdict.
-line=$(tr '\n' ' ' <"$report" | sed -n 's/.*<!-- bootstrap-width-verdict \(.*\) -->.*/\1/p' | tail -1)
+line=$(tr '\n' ' ' <"$report" \
+    | sed -n 's/.*<!-- bootstrap-width-verdict \(.*\) -->.*/\1/p' \
+    | tail -1 | tr -s ' ' | sed 's/^ *//;s/ *$//')
 if [ -z "$line" ]; then
     echo "no bootstrap-width-verdict line in $report" >&2
     exit 2
 fi
 
-for field in engine p16 p50 p84 factor width_ok; do
+for field in engine p16 p50 p84 ref factor width_ok; do
     case " $line " in
         *" $field="*) ;;
         *)
