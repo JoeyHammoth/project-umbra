@@ -82,6 +82,18 @@ const SAMPLED_POSTERIOR = {
   p84: 1.37,
 } as const;
 
+/**
+ * The chain the on-demand button runs: the campaign's budget, not a cheaper one.
+ *
+ * 6 000 trajectories, 12 leapfrogs, 1 000 warmup and every third draw kept is
+ * the configuration `docs/calibration/posterior-l0.md` records. At 2 000 the
+ * campaign's own note says the fit is 4 700 nats worse than the truth's with
+ * `R̂` still printing 1.000, so a short chain is a confident wrong answer rather
+ * than a cheaper right one. Measured in the wasm build: 11.5 s for this scene's
+ * 1 024 voxels, which is the "about 12 s" in the button's label.
+ */
+const POSTERIOR_CHAIN = { steps: 6000, leapfrogs: 12, warmup: 1000, thin: 3 } as const;
+
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
   const low = flat[axis * 2] ?? Number.NaN;
@@ -263,6 +275,21 @@ export function App() {
   // Zero keeps the page's default cost; the button re-runs one task because
   // everything upstream of `UNCERTAINTY` shares its content key.
   const [bootstrapReplicates, setBootstrapReplicates] = useState(0);
+  /**
+   * How many times the reader asked for the exact posterior; each asks again.
+   *
+   * A count rather than a flag so the button stays live once a map is on screen:
+   * a control that disappeared after use would also remove a tab stop, and the
+   * page's keyboard path is a thing the browser check measures.
+   */
+  const [sampleRuns, setSampleRuns] = useState(0);
+  /** The sampled marginal, with the wait this machine actually paid for it. */
+  const [sampled, setSampled] = useState<{
+    sigma: Float32Array;
+    frozen: number;
+    samples: number;
+    seconds: number;
+  } | null>(null);
   // The scene document the whole page runs on. The Observatory edits the
   // detector pose; every stage downstream is content addressed, so a moved
   // detector rebuilds the operator and leaves the flux table alone.
@@ -434,6 +461,35 @@ export function App() {
           payload: sigmaPayload,
         });
 
+        // The sampled marginal, when the reader asked for it: one chain at the
+        // campaign's budget, timed here because `wasm32` has no clock and the
+        // boundary cannot report a wait it did not measure. A sample that fails
+        // does not fail the page — everything above is already drawn — so this
+        // is caught and reported in place rather than thrown into the build's
+        // error path.
+        let sample: {
+          sigma: Float32Array;
+          frozen: number;
+          samples: number;
+          seconds: number;
+        } | null = null;
+        if (sampleRuns > 0) {
+          const started = performance.now();
+          const posterior = await submit({
+            id: crypto.randomUUID(),
+            kind: 'POSTERIOR',
+            key: await contentKey('POSTERIOR', { countsKey, ...POSTERIOR_CHAIN }),
+            priority: 1,
+            payload: { countsKey, ...POSTERIOR_CHAIN },
+          });
+          sample = {
+            sigma: posterior.sigma as Float32Array,
+            frozen: posterior.frozen as number,
+            samples: posterior.samples as number,
+            seconds: (performance.now() - started) / 1000,
+          };
+        }
+
         // A6 asks where a deficit of the reference density would fit best. The
         // corridor in the default scene is 1 m wide, which is two voxels at the
         // grid's 0.5 m, so the bank spans one and two.
@@ -527,6 +583,7 @@ export function App() {
 
         if (live) {
           if (rebuild) rebuilding.current = false;
+          setSampled(sample);
           setState({
             status: 'ok',
             rows: build.rows,
@@ -613,7 +670,7 @@ export function App() {
     };
     // A new toy count re-runs the calibration. Everything upstream shares a
     // content key, so the bus answers from cache and only the toys are computed.
-  }, [exposure, leeToys, scene, bootstrapReplicates]);
+  }, [exposure, leeToys, scene, bootstrapReplicates, sampleRuns]);
 
   const shown = state.status === 'ok' ? state : null;
   // The rate the page quotes is a measurement, so it carries the interval that
@@ -641,7 +698,7 @@ export function App() {
         <DensityView
           density={shown?.density ?? null}
           z={shown?.z ?? null}
-          sigma={shown?.sigma ?? null}
+          sigma={sampled?.sigma ?? shown?.sigma ?? null}
           sigmaUnconstrained={shown?.sigmaUnconstrained ?? 0}
           sigmaConverged={shown?.sigmaConverged ?? true}
           gridOrigin={grid.origin_m}
@@ -690,8 +747,31 @@ export function App() {
               data-coverage={SAMPLED_POSTERIOR.coverage}
               data-p50={SAMPLED_POSTERIOR.p50}
             >
-              {`The exact posterior on this scene — HMC on the same potential, 3 datasets, tens of seconds per chain — covers at ${(SAMPLED_POSTERIOR.coverage * 100).toFixed(1)}% [${(SAMPLED_POSTERIOR.low * 100).toFixed(1)}, ${(SAMPLED_POSTERIOR.high * 100).toFixed(1)}] and puts r's 16th/50th/84th percentiles at ${SAMPLED_POSTERIOR.p16.toFixed(3)} / ${SAMPLED_POSTERIOR.p50.toFixed(3)} / ${SAMPLED_POSTERIOR.p84.toFixed(3)}, where a Gaussian posterior would need 0.500 / 0.674 / 1.000. The bars stay the local approximation because a chain that fits costs seconds per voxel field, and a short one is confidently wrong; docs/calibration/posterior-l0.md records the row. `}
+              {`The exact posterior on this scene — HMC on the same potential, 3 datasets at the 6 000-trajectory budget — covers at ${(SAMPLED_POSTERIOR.coverage * 100).toFixed(1)}% [${(SAMPLED_POSTERIOR.low * 100).toFixed(1)}, ${(SAMPLED_POSTERIOR.high * 100).toFixed(1)}] and puts r's 16th/50th/84th percentiles at ${SAMPLED_POSTERIOR.p16.toFixed(3)} / ${SAMPLED_POSTERIOR.p50.toFixed(3)} / ${SAMPLED_POSTERIOR.p84.toFixed(3)}, where a Gaussian posterior would need 0.500 / 0.674 / 1.000. `}
             </span>
+            {sampled ? (
+              <span
+                data-testid="sampled-map"
+                data-seconds={sampled.seconds.toFixed(1)}
+                data-samples={sampled.samples}
+                data-frozen={sampled.frozen}
+              >
+                {`The bars beside the density are that marginal: ${sampled.samples} draws per voxel from one chain, ${sampled.seconds.toFixed(1)} s on this machine${sampled.frozen > 0 ? `, and ${sampled.frozen} voxels that never moved, which are given no bar` : ''}. docs/calibration/posterior-l0.md records the row. `}
+              </span>
+            ) : (
+              <span>
+                {'The bars stay the local approximation: a chain that fits costs seconds per voxel field, and a short one is confidently wrong. '}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="posterior-sample"
+              onClick={() => setSampleRuns((runs) => runs + 1)}
+            >
+              {sampled
+                ? 'Sample again (about 12 s)'
+                : 'Sample the exact posterior (about 12 s)'}
+            </button>
             {shown.bootstrap.replicates === 0 ? (
               <button
                 type="button"

@@ -28,6 +28,19 @@
 //! bulk density, say) would otherwise put its bias into the "uncertainty",
 //! which is the one number a reader would then over-trust. The bias is reported
 //! separately as `bias`, so it is visible instead of absorbed.
+//!
+//! # What this is not
+//!
+//! Not an uncertainty estimate to ship. The recorded campaign
+//! (`docs/calibration/bootstrap-a2-2d-ratio.md`) puts this σ map 12.6×, 12.1× and
+//! 17.4× below the exact posterior's `r` row and its intervals cover 8.4% of
+//! truths against the 68.27% they claim: a refit re-draws the counts from the
+//! estimate, so it inherits the pipeline's bias instead of revealing it, and the
+//! solver pins 514 voxels, where the spread is exactly zero. The calibrated map
+//! is [`crate::posterior::SampledSigma`]. This one stays because the gap it
+//! measures — between "how much would the estimate move" and "how far is the
+//! estimate from the truth" — is the reason the sampler is the answer, and a
+//! deleted measurement is a claim without evidence.
 
 use umbra_core::rng::Philox;
 use umbra_forward::expected;

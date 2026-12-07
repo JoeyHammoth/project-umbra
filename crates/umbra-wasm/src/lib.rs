@@ -29,6 +29,9 @@ use umbra_recon::{
     Start, TransmissionEm,
 };
 use umbra_stats::laplace::{LaplaceConfig, PoissonProblem, Uncertainty};
+use umbra_stats::posterior::{
+    sample as sample_field, FieldPrior, FieldProblem, HmcConfig, SampledSigma,
+};
 use umbra_stats::{
     alternative as template_alternative, bootstrap_sigma, lee_calibrate_with, scan_with_map,
     sprt as sequential, worst_ratio, Crossing, LeeConfig, ScanConfig, ScanProblem, Step,
@@ -40,7 +43,7 @@ use wasm_bindgen::prelude::*;
 ///
 /// The TypeScript client compares this against its own expectation at startup,
 /// so a stale cached `.wasm` fails loudly instead of silently mismatching.
-pub const API_VERSION: &str = "0.6.0";
+pub const API_VERSION: &str = "0.7.0";
 
 /// Task id mixed into a `SIMULATE` stream id.
 ///
@@ -64,6 +67,20 @@ const MAX_RECON_ITERATIONS: u32 = 10_000;
 /// afford interactively and still bounded; the campaign that decides coverage
 /// runs thousands in `umbra bootstrap`, not here.
 const MAX_BOOTSTRAP_REPLICATES: u32 = 200;
+
+/// The largest chain a single `POSTERIOR` will run.
+///
+/// A trajectory costs `leapfrogs` forward passes, so the budget is set by
+/// mixing rather than by cost; the campaign that decided the row ran 6 000 and
+/// the ceiling only stops a malformed request from pinning a worker forever.
+const MAX_POSTERIOR_STEPS: u32 = 40_000;
+
+/// The most leapfrogs one trajectory may take.
+///
+/// Twelve is the campaign's setting; a longer trajectory is a different
+/// integrator budget rather than a stronger posterior, and past this a typo is
+/// more likely than an experiment.
+const MAX_POSTERIOR_LEAPFROGS: u32 = 64;
 
 /// A seed for a counts key, so the same question gets the same replicates.
 ///
@@ -239,6 +256,23 @@ struct StoredFit {
     density: Vec<f32>,
     /// Steps the solver actually took.
     iterations: u32,
+}
+
+/// Result of `POSTERIOR`: the sampled marginal, matching `Results.POSTERIOR`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledOutcome {
+    /// Per-voxel σ of the marginal, in g cm⁻³.
+    pub sigma: Vec<f32>,
+    /// 15.87th percentile of the marginal, per voxel.
+    pub lower: Vec<f32>,
+    /// 84.13th percentile of the marginal, per voxel.
+    pub upper: Vec<f32>,
+    /// Voxels whose marginal never moved, reported rather than given a bar.
+    pub frozen: u32,
+    /// Trajectories run, including the discarded warmup.
+    pub trajectories: u32,
+    /// Draws kept per voxel after thinning.
+    pub samples: u32,
 }
 
 /// Result of `MCMC`, matching `Results.MCMC` in the client.
@@ -1055,6 +1089,127 @@ impl Core {
             unconstrained: card.unconstrained() as u32,
             converged: card.has_error_bars(),
             bootstrap,
+        })
+    }
+
+    /// `POSTERIOR`: the sampled marginal for stored counts, read as a σ map.
+    ///
+    /// One HMC chain on the same potential A2's penalty defines. This is the map
+    /// A11 measured to cover — the Laplace map is a local approximation and the
+    /// refit bootstrap is 12× too narrow — and it is a task of its own because a
+    /// chain that fits costs tens of seconds, which a card should pay only when
+    /// it has asked to.
+    ///
+    /// The budget is the campaign's rather than a cheaper one on purpose: at
+    /// 2 000 trajectories the recorded run is 4 700 nats worse than the truth's
+    /// likelihood with `R̂` still at 1.000, so a short chain is a confident wrong
+    /// answer rather than a faster right one. `warmup` and `thin` are the
+    /// caller's, since they change the cost without changing the target.
+    pub fn posterior(
+        &self,
+        counts_key: &str,
+        steps: u32,
+        leapfrogs: u32,
+        warmup: u32,
+        thin: u32,
+    ) -> Result<SampledOutcome, CoreError> {
+        if steps == 0 || steps > MAX_POSTERIOR_STEPS {
+            return Err(CoreError::new(
+                "steps",
+                format!(
+                    "{steps} trajectories is outside the 1..={MAX_POSTERIOR_STEPS} a worker will run"
+                ),
+            ));
+        }
+        if leapfrogs == 0 || leapfrogs > MAX_POSTERIOR_LEAPFROGS {
+            return Err(CoreError::new(
+                "leapfrogs",
+                format!(
+                    "{leapfrogs} leapfrogs is outside the 1..={MAX_POSTERIOR_LEAPFROGS} a trajectory may take"
+                ),
+            ));
+        }
+        let stored_counts = self.counts.get(counts_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_counts",
+                format!("no counts for key `{counts_key}`: run SIMULATE first"),
+            )
+        })?;
+        let stored_expected = self
+            .expected
+            .get(&stored_counts.expected_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_expected",
+                    format!(
+                        "counts `{counts_key}` name missing expected counts `{}`",
+                        stored_counts.expected_key
+                    ),
+                )
+            })?;
+        let stored = self
+            .systems
+            .get(&stored_expected.system_key)
+            .ok_or_else(|| {
+                CoreError::new(
+                    "unknown_system",
+                    format!(
+                        "no system for key `{}`: run BUILD_SYSTEM first",
+                        stored_expected.system_key
+                    ),
+                )
+            })?;
+        if !matches!(stored.system.grid, umbra_core::GridAny::Two(_)) {
+            // The penalty's edges come from the grid's neighbours and the 2-D
+            // stencil is the one A2 minimises; a 3-D operator would need a 3-D
+            // stencil, and the sampler panics rather than approximating it.
+            return Err(CoreError::new(
+                "grid",
+                "the field sampler's penalty is two-dimensional; this operator is not",
+            ));
+        }
+        let counts: Vec<f32> = stored_counts
+            .counts
+            .iter()
+            .map(|count| *count as f32)
+            .collect();
+        let flux = self
+            .flux
+            .as_ref()
+            .ok_or_else(|| CoreError::new("flux", "no flux table: run BUILD_SYSTEM first"))?;
+        let tuning = A2Config::from_scene(&stored.scene);
+        let problem = FieldProblem {
+            system: &stored.system,
+            counts: Some(&counts),
+            flux,
+            fidelity: stored_expected.fidelity,
+            exposure_s: stored_counts.exposure_s,
+            params: stored.scene.forward_params(),
+            prior: FieldPrior {
+                beta: tuning.beta,
+                huber_eps: tuning.huber_eps,
+                rho_max: tuning.rho_max,
+            },
+        };
+        let chain = sample_field(
+            &problem,
+            HmcConfig {
+                steps,
+                leapfrogs,
+                warmup,
+                thin,
+                ..HmcConfig::default()
+            },
+            seed_from_key(counts_key),
+        );
+        let map = SampledSigma::from_chain(&chain);
+        Ok(SampledOutcome {
+            sigma: map.sigma,
+            lower: map.lower,
+            upper: map.upper,
+            frozen: map.frozen as u32,
+            trajectories: chain.trajectories,
+            samples: chain.samples,
         })
     }
 
@@ -1967,6 +2122,28 @@ impl ComputeCore {
             .map_err(fault)
     }
 
+    /// `POSTERIOR`: the sampled σ map for stored counts, as three
+    /// `Float32Array`s the worker transfers.
+    ///
+    /// Separate from `UNCERTAINTY` because it is the expensive answer: one HMC
+    /// chain at the campaign's budget. The page asks only when the reader asks
+    /// it to, and the JavaScript side times the call — `wasm32` has no clock, so
+    /// the boundary cannot report a duration it did not read.
+    #[wasm_bindgen(js_name = posterior)]
+    pub fn posterior(
+        &self,
+        counts_key: &str,
+        steps: u32,
+        leapfrogs: u32,
+        warmup: u32,
+        thin: u32,
+    ) -> Result<PosteriorResult, JsValue> {
+        self.core
+            .posterior(counts_key, steps, leapfrogs, warmup, thin)
+            .map(PosteriorResult::from)
+            .map_err(fault)
+    }
+
     /// `MCMC`: A7's ellipse posterior for stored counts, as a `Float32Array`
     /// of samples the worker transfers.
     ///
@@ -2238,6 +2415,73 @@ impl ReconResult {
     #[wasm_bindgen(getter)]
     pub fn objective(&self) -> Option<f64> {
         self.objective
+    }
+}
+
+/// `POSTERIOR` returned across the boundary.
+///
+/// Three maps plus the counts that say what to do with them: a voxel whose
+/// marginal never moved has σ zero, and `frozen` is how many those are, so a
+/// renderer can label them instead of drawing a bar of nothing.
+#[wasm_bindgen]
+pub struct PosteriorResult {
+    sigma: Vec<f32>,
+    lower: Vec<f32>,
+    upper: Vec<f32>,
+    frozen: u32,
+    trajectories: u32,
+    samples: u32,
+}
+
+#[wasm_bindgen]
+impl PosteriorResult {
+    /// Per-voxel σ of the sampled marginal, in g cm⁻³.
+    #[wasm_bindgen(getter)]
+    pub fn sigma(&self) -> Vec<f32> {
+        self.sigma.clone()
+    }
+
+    /// 15.87th percentile of the marginal, per voxel.
+    #[wasm_bindgen(getter)]
+    pub fn lower(&self) -> Vec<f32> {
+        self.lower.clone()
+    }
+
+    /// 84.13th percentile of the marginal, per voxel.
+    #[wasm_bindgen(getter)]
+    pub fn upper(&self) -> Vec<f32> {
+        self.upper.clone()
+    }
+
+    /// Voxels whose marginal never moved.
+    #[wasm_bindgen(getter)]
+    pub fn frozen(&self) -> u32 {
+        self.frozen
+    }
+
+    /// Trajectories run, warmup included.
+    #[wasm_bindgen(getter)]
+    pub fn trajectories(&self) -> u32 {
+        self.trajectories
+    }
+
+    /// Draws kept per voxel after thinning.
+    #[wasm_bindgen(getter)]
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+}
+
+impl From<SampledOutcome> for PosteriorResult {
+    fn from(outcome: SampledOutcome) -> Self {
+        Self {
+            sigma: outcome.sigma,
+            lower: outcome.lower,
+            upper: outcome.upper,
+            frozen: outcome.frozen,
+            trajectories: outcome.trajectories,
+            samples: outcome.samples,
+        }
     }
 }
 

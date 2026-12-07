@@ -269,24 +269,40 @@ trajectories still miss it (4 700 nats). The scene: its mean optical depth is
 are opaque and carry no gradient; only rays whose ρ has not yet saturated
 constrain anything. The campaign reports the depth beside the fit for that reason.
 
-**What the card ships, and why it is still Laplace.** The exact posterior is a
-campaign instrument, not a per-card computation, and that is a measured decision
-rather than a cost guess. A chain that fits this scene costs **tens of seconds**, and the
-mixing record above says a card-sized budget cannot be substituted: at 400
-trajectories `R̂` reads 1.000 while the sampled mean fits **5 900 nats worse**
-than the truth, and 2 000 still miss it by 4 700 — two chains that share a start,
-a metric and a valley agree with each other and not with the data. A two-chain
-card computation at that size would be tens of seconds of blocking work returning
-a confidently wrong answer, which is worse than an approximation that is labelled.
-So the card keeps the Laplace bars, which are instant, and states the sampled row
-beside them: coverage **69.0% [66.9, 70.1]** and `r` at **0.191 / 0.669 / 1.370**,
-with `docs/calibration/posterior-l0.md` cited in the caption. The bars are then an
-approximation with a known distance from the object they approximate, rather than
-an interval whose quality is only in a paper. The calibrated answer is
-`SampledSigma` — one `Vec<f32>` of σ and two of interval bounds, so it is a
-transferable array whenever a caller does have a chain — and the browser check
-pins the caption's numbers, so the claim beside the bars cannot go stale without
-failing the build.
+**What the card ships: Laplace by default, the sampled marginal on request.** The
+default is still the Laplace map, because it is instant and the row that says how
+far from the sampled answer it sits is printed beside it: coverage **69.0%
+[66.9, 70.1]** and `r` at **0.191 / 0.669 / 1.370**, with
+`docs/calibration/posterior-l0.md` cited in the caption. What changed is that the
+calibrated map is now reachable from the card rather than only from a bench: the
+button says what it costs, and pressing it runs one chain as a `POSTERIOR` task,
+transfers σ and its 16–84th interval as three `Float32Array`s, and draws the bars
+from that map. Measured in the wasm build: **11.5 s** for this scene's 1 024
+voxels at the campaign's 6 000-trajectory budget, which is the "about 12 s" on
+the button; the caption then reports the wait *this* machine paid, because the
+worker times the round trip (`wasm32` has no clock, so the boundary cannot).
+
+The budget is the campaign's rather than a cheaper one, and that is the measured
+part: at 400 trajectories `R̂` reads 1.000 while the sampled mean fits **5 900
+nats worse** than the truth, and 2 000 still miss it by 4 700 — two chains that
+share a start, a metric and a valley agree with each other and not with the data.
+A shorter chain is therefore a confidently wrong answer at a lower price, which
+is why the default is a labelled approximation and the exact answer is opt-in
+instead of silently slow. The browser check clicks the button and requires the
+sampled span to arrive with 2 000 draws and a measured wait, so neither the task
+nor the caption can regress unnoticed.
+
+**Verdict on the refit bootstrap: it stays, as the recorded negative result.** The
+question this issue kept open was whether the estimator should be deleted once
+the sampled map became the answer. It should not: its report is the measurement
+that *resampling the data cannot see the bias*, and deleting it would delete the
+evidence for that claim. `docs/calibration/bootstrap-a2-2d-ratio.md` records what
+it is worth — `r` at 2.41 / 8.07 / 23.85 against the sampled row, coverage 8.4%
+against 68.27%, 514 voxels pinned by the solver so it returns an identical field
+on every replicate. It is never the card's calibration: the card's opt-in "Refit
+16 Poisson draws" exists to *show* the disagreement with the Laplace map, and the
+numbers it prints are labelled as a measurement. So it stays in the tree, in
+`umbra bootstrap`, and in a module doc that says what it is not.
 
 The result card is `umbra_recon::ResultCard`, which also reports when its bars
 did not converge, so a UI can show the estimate without inventing an interval.
