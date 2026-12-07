@@ -2,6 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/JoeyHammoth/project-umbra/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/JoeyHammoth/project-umbra/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://joeyhammoth.github.io/project-umbra/"><img alt="Live site" src="https://img.shields.io/badge/live-site-blue"></a>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
 </p>
 
@@ -14,6 +15,9 @@ density, and then do the statistics properly — is the void real, how confident
 are we, and where should the next detector go?
 
 Everything runs client-side. Static hosting, no accounts, no backend, £0/month.
+**[Open it →](https://joeyhammoth.github.io/project-umbra/)** — no install, no
+account; the site is the `web/dist` build of every `main` push, published by
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
 
 > **Status: early, but it runs end to end.** A 2-D scene is traversed into a CSR
 > path-length operator, counts are simulated from it, A1 and A2 reconstruct them,

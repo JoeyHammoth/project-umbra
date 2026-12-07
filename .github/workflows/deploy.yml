@@ -1,0 +1,95 @@
+name: Deploy
+
+# The site is a static `dist/` at the project-site URL the app already builds
+# for: `web/vite.config.ts` sets `base` to `/project-umbra/`, and the service
+# worker registers against `document.baseURI`, so the same bytes work under the
+# `/<repo>/` path a Pages project site is served from. A host that serves from
+# the root sets `UMBRA_BASE=/` and nothing else changes.
+#
+# Deployment is not a gate — CI on the same commit is. What this job adds is
+# that what gets published is the build of *this* commit and that it is inside
+# the payload budgets, so an over-budget build publishes nothing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time. A deployment publishes a snapshot, so a superseded
+# push is cancelled rather than raced: the newer commit's bytes are the ones a
+# visitor should get.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # `ci` rather than `install`: the lockfile is an input, so two deployments
+      # of one commit resolve the same dependency tree instead of whatever
+      # `^` ranges resolve to that week.
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Pinned to the version in `Cargo.lock`: a different `wasm-bindgen` emits
+      # glue that does not match the core it wraps.
+      - name: Install wasm-bindgen
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+
+      # Compiles the core to wasm, typechecks, then bundles — the same command
+      # the Web build job runs, so a deploy cannot pass where the gates fail.
+      - name: Typecheck and build
+        run: npm run build
+
+      # Spec §7.7's budgets are success criteria for the published site, not
+      # only for CI: this reads the `dist/` about to be uploaded.
+      - name: Payload budgets
+        run: npm run check:budget
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to Pages
+        id: deploy
+        uses: actions/deploy-pages@v5
