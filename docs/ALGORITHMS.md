@@ -247,7 +247,13 @@ ad-hoc arrays, so the thing a caller gets and the thing the criterion measures
 are the same. The report's `sampled-width-verdict` line reads
 **0.191 / 0.669 / 1.370, factor 1.00, `width_ok=true`**, and the recorded row is
 a constant in the campaign rather than that run's own numbers — so the check is
-that a fresh sample reproduces the row, not that a number equals itself. That
+that a fresh sample reproduces the row, not that a number equals itself. The
+first CI run of that job is the evidence the tolerance is sized right: on
+Linux, where a different `libm` sends the leapfrog down different accept/reject
+paths, the draws differ from the recorded ones and the row reads
+**0.210 / 0.652 / 1.395** with coverage **0.684 [0.663, 0.704]** — still inside
+the 10% band and still covering 68.27%. The seed makes a run reproducible on one
+machine; the band is what makes it comparable across machines. That
 closes #108's criterion 1 on the sampled marginal. The refit bootstrap stays in
 the tree and in its report as the estimator that misses the row by 12.6×, 12.1×
 and 17.4×; what changed is which map the criterion is satisfied by, not the

@@ -478,8 +478,9 @@ jobs:
     name: Field posterior calibration
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
-    # 3 datasets × 3 chains is a few minutes at the recorded cost; a runner is
-    # slower and the release build dominates.
+    # On a runner with the cargo cache warm the campaign takes about 15 s (1.6
+    # s/chain) and the whole job 42 s; a cold cache is the build's cost, not the
+    # campaign's.
     timeout-minutes: 60
     permissions:
       contents: read
