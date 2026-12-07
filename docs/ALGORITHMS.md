@@ -292,6 +292,18 @@ instead of silently slow. The browser check clicks the button and requires the
 sampled span to arrive with 2 000 draws and a measured wait, so neither the task
 nor the caption can regress unnoticed.
 
+The chain is kept per counts key for the session. The page's pipeline re-runs on
+every exposure change, so without that store a reader who moved the slider away
+and back would pay 12 s for a picture that was already on screen — the same
+counts under the same content key. Measured on the built page: sampling 3 600 s costs
+**10.2 s**, moving to 4 200 s costs **13.4 s** (its own chain, 7.7 s), and returning
+to 3 600 s costs **7.3 s** with the map kept and the original 9.9 s figure still
+quoted — the other stages re-run, the chain does not. What is kept is the map and
+the wait it cost,
+not a re-measured one, and the caption says when it was reused; the browser
+check changes the toy count after sampling and requires the map to come back
+marked as reused rather than re-run.
+
 **Verdict on the refit bootstrap: it stays, as the recorded negative result.** The
 question this issue kept open was whether the estimator should be deleted once
 the sampled map became the answer. It should not: its report is the measurement

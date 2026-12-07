@@ -1,4 +1,8 @@
 [toolchain]
-channel = "stable"
+# Pinned rather than `stable`: a published build should be a property of the
+# commit, and a channel that moves would rebuild the same tree with a different
+# compiler a month later. The workflows name the same version through
+# `dtolnay/rust-toolchain@1.100.0`, so this file and those refs move together.
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]
