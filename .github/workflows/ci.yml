@@ -459,3 +459,107 @@ jobs:
           else
             gh issue create --title "$title" --label area:stats --body "$body"
           fi
+
+  # A11's width criterion is stated against the exact posterior's own `r` row,
+  # so the row is what the bootstrap is judged on. A row that only ever existed
+  # in one hand-run report would rot the moment the sampler, the prior or the
+  # scene moved — and it is the reference another campaign's verdict reads. This
+  # job re-runs the campaign weekly and compares its gates with the recorded
+  # line, so a moved row opens an issue instead of waiting for a reader.
+  #
+  # The seed is pinned rather than drawn: the record is a specific sample, and a
+  # different seed would be a different sample of the same posterior that could
+  # not be compared with it line by line. A run whose gates move is the news.
+  posterior-calibration:
+    name: Field posterior calibration
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    # 3 datasets × 3 chains at 12.5 s/chain is about 112 s on the machine that
+    # recorded the row; a runner is slower and the release build dominates.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: posterior-calibration-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run the posterior campaign
+        run: |
+          set -euo pipefail
+          cargo run --release -p umbra-cli -- posterior \
+            --scene web/src/scenes/default.json \
+            --datasets 3 --steps 6000 --leapfrogs 12 --warmup 1000 --thin 3 \
+            --beta 1000 --seed 11 \
+            --report "${{ github.workspace }}/target/posterior/report.md"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: posterior-calibration
+          path: ${{ github.workspace }}/target/posterior/report.md
+          retention-days: 90
+          if-no-files-found: warn
+
+      # Read from the report's machine line rather than from the prose, so
+      # rewording a sentence cannot break the gate and a campaign that writes no
+      # line fails here instead of passing quietly.
+      - name: Read the verdict
+        id: verdict
+        run: |
+          set -euo pipefail
+          bash tools/posterior-verdict.sh target/posterior/report.md \
+            | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+          sed -n 's/.*<!-- posterior-verdict \(.*\) -->.*/\1/p' \
+            target/posterior/report.md
+
+      - name: Compare with the recorded row
+        id: compare
+        env:
+          MODEL: ${{ steps.verdict.outputs.model }}
+          DATASETS: ${{ steps.verdict.outputs.datasets }}
+          FITS: ${{ steps.verdict.outputs.fits }}
+          MIXED: ${{ steps.verdict.outputs.mixed }}
+          CONTAINS: ${{ steps.verdict.outputs.contains_nominal }}
+        run: |
+          set -euo pipefail
+          bash tools/posterior-compare.sh docs/calibration/posterior-recorded.txt \
+            "$MODEL" "$DATASETS" "$FITS" "$MIXED" "$CONTAINS" >> "$GITHUB_OUTPUT"
+
+      # A row that moved is the one thing this campaign exists to say, so it says
+      # it where someone will see it rather than only in a log and an artifact.
+      - name: Open an issue when the row changes
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL: ${{ steps.verdict.outputs.model }}
+          COVERAGE: ${{ steps.verdict.outputs.coverage }}
+          RHAT: ${{ steps.verdict.outputs.rhat }}
+          NLL: ${{ steps.verdict.outputs.nll_excess }}
+          P16: ${{ steps.verdict.outputs.width_p16 }}
+          P50: ${{ steps.verdict.outputs.width_p50 }}
+          P84: ${{ steps.verdict.outputs.width_p84 }}
+          FITS: ${{ steps.verdict.outputs.fits }}
+          MIXED: ${{ steps.verdict.outputs.mixed }}
+          CONTAINS: ${{ steps.verdict.outputs.contains_nominal }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="A11's posterior row moved for model $MODEL"
+          body=$(printf 'The field posterior campaign for `%s` now reports `fits=%s mixed=%s contains_nominal=%s`: coverage %s, median split-R̂ %s, NLL excess %s nats, and the row `r` p16/p50/p84 = %s / %s / %s.\n\nRun: %s\n\nIf the movement is real, move the `model=%s` line in `docs/calibration/posterior-recorded.txt`, the `r` reference in `tools/width-verdict.sh` and §A11 of `docs/ALGORITHMS.md` with the report this run produced — or say here why it is not.\n' \
+            "$MODEL" "$FITS" "$MIXED" "$CONTAINS" "$COVERAGE" "$RHAT" "$NLL" "$P16" "$P50" "$P84" "$RUN_URL" "$MODEL")
+          existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label area:stats --body "$body"
+          fi

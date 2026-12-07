@@ -57,6 +57,32 @@ const TOY_CHOICES = [50, 200, 500, 1000];
  */
 const BOOTSTRAP_REPLICATES = 16;
 
+/**
+ * The exact posterior's own measurements on this scene.
+ *
+ * Recorded in `docs/calibration/posterior-l0.md`: Hamiltonian Monte Carlo on the
+ * same potential A2 minimises, 6 000 trajectories × 12 leapfrogs, 3 datasets,
+ * seed 0xb, 641 observable voxels.
+ *
+ * These are shown *beside* the bars rather than used as them, and that is a
+ * measured decision. A chain that fits the data costs 12.5 s here, and a
+ * card-sized budget cannot be substituted: the campaign records 400 trajectories
+ * with `R̂` 1.000 while the sampled mean fits 5 900 nats worse than the truth,
+ * and 2 000 still missing it by 4 700 — two chains can agree with each other in
+ * the same wrong valley. A two-chain card computation would block for ~30 s and
+ * return a confident answer to the wrong question, so the card keeps the Laplace
+ * bars, which are instant, and states how far they are from the exact ones.
+ */
+const SAMPLED_POSTERIOR = {
+  coverage: 0.69,
+  low: 0.669,
+  high: 0.71,
+  p16: 0.191,
+  p50: 0.669,
+  p84: 1.37,
+  secondsPerChain: 12.5,
+} as const;
+
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
   const low = flat[axis * 2] ?? Number.NaN;
@@ -660,6 +686,13 @@ export function App() {
             {shown.bootstrap.replicates === 0
               ? 'The bars beside the density are the Laplace map: the curvature of the likelihood at the fit, which is a local Gaussian statement. '
               : `Refitting ${shown.bootstrap.replicates} Poisson draws of this fit's own λ̂ gives an empirical σ that differs from the Laplace map by up to ${shown.bootstrap.worstRatio.toFixed(1)}×, with a mean bias of ${shown.bootstrap.bias.toFixed(4)} g cm⁻³. Whether either interval covers the truth is a recorded measurement rather than a property of this page: A11's campaign says the bars are too narrow and the sampler is the fix. `}
+            <span
+              data-testid="sampled-posterior"
+              data-coverage={SAMPLED_POSTERIOR.coverage}
+              data-p50={SAMPLED_POSTERIOR.p50}
+            >
+              {`The exact posterior on this scene — HMC on the same potential, 3 datasets at ${SAMPLED_POSTERIOR.secondsPerChain.toFixed(1)} s/chain — covers at ${(SAMPLED_POSTERIOR.coverage * 100).toFixed(1)}% [${(SAMPLED_POSTERIOR.low * 100).toFixed(1)}, ${(SAMPLED_POSTERIOR.high * 100).toFixed(1)}] and puts r's 16th/50th/84th percentiles at ${SAMPLED_POSTERIOR.p16.toFixed(3)} / ${SAMPLED_POSTERIOR.p50.toFixed(3)} / ${SAMPLED_POSTERIOR.p84.toFixed(3)}, where a Gaussian posterior would need 0.500 / 0.674 / 1.000. The bars stay the local approximation because a chain that fits costs seconds per voxel field, and a short one is confidently wrong; docs/calibration/posterior-l0.md records the row. `}
+            </span>
             {shown.bootstrap.replicates === 0 ? (
               <button
                 type="button"

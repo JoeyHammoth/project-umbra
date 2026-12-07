@@ -794,29 +794,44 @@ fn error_ratio_quantiles(ratios: &[f32]) -> (f32, f32, f32, f32) {
     (at(0.16), at(0.5), at(0.84), over_two)
 }
 
-/// Whether the error-to-σ distribution has the shape a correctly sized
-/// Gaussian interval would have.
+/// The exact posterior's own `r` row, measured in
+/// `docs/calibration/posterior-l0.md`.
 ///
-/// The coverage rate is one threshold on `r`, so it cannot tell a map that is
-/// 10% too narrow from one that is 12× too narrow — and on this pipeline those
-/// are exactly the two candidates in play. The three percentiles can: for a
-/// Gaussian posterior of the right width the distribution of `r = |Z|` is the
-/// half-normal's, whose 16th/50th/84th percentiles are fixed.
+/// This is the reference #108's first criterion is stated against. A Huber–TV
+/// prior holds most voxels in long flat runs and leaves a few nearly free, so a
+/// voxel's marginal is sharply peaked with heavy tails and `r = |mean − truth| /
+/// σ` inherits them: the inner sixth narrows and the upper sixth widens against
+/// anything Gaussian. The row is what a correct method on this model produces,
+/// so it is what a σ map is asked to reproduce.
+const SAMPLED_WIDTH_REFERENCE: [f32; 3] = [0.191, 0.669, 1.370];
+
+/// The half-normal's percentiles: `P(|Z| ≤ z) = 0.16, 0.50, 0.84`.
 ///
-/// The tolerance is 10% of each target. That is wide enough that a
-/// 250-replicate sample's own noise does not decide the verdict and narrow
-/// enough that a factor-of-two error cannot pass it. A model that clears this
-/// row also clears the rate at the same threshold, because the rate *is* the
-/// 84th percentile of the same distribution.
-fn width_criterion(p16: f32, p50: f32, p84: f32) -> bool {
+/// This is the row a *Gaussian* posterior of the right width produces. It is
+/// kept as the reference the report shows beside the sampled one, so a reader
+/// can see how far this model is from Gaussian — not as the criterion, which is
+/// the mistake the posterior campaign found in it.
+const HALF_NORMAL_WIDTH_REFERENCE: [f32; 3] = [0.500, 0.674, 1.000];
+
+/// Whether an observed `r` row sits within 10% of a reference row.
+///
+/// The tolerance is wide enough that a 250-replicate sample's own noise does not
+/// decide a verdict and narrow enough that a factor-of-two error cannot pass it.
+fn width_against(observed: [f32; 3], reference: [f32; 3]) -> bool {
     const TOLERANCE: f32 = 0.10;
-    /// The half-normal's percentiles: `P(|Z| ≤ z) = 0.16, 0.50, 0.84`.
-    const TARGETS: [f32; 3] = [0.500, 0.674, 1.000];
-    let observed = [p16, p50, p84];
     observed
         .iter()
-        .zip(TARGETS)
+        .zip(reference)
         .all(|(value, target)| value.is_finite() && ((value / target) - 1.0).abs() <= TOLERANCE)
+}
+
+/// Whether the row has the shape a Gaussian posterior of the right width would.
+///
+/// The posterior campaign's diagnostic rather than the criterion: the exact
+/// posterior is not Gaussian on this model, and this says by how much instead
+/// of pretending the half-normal is a bar the sampler failed.
+fn width_criterion(p16: f32, p50: f32, p84: f32) -> bool {
+    width_against([p16, p50, p84], HALF_NORMAL_WIDTH_REFERENCE)
 }
 
 /// Rate, low and high, kept together so the report cannot quote one without the
@@ -1013,28 +1028,38 @@ fn bootstrap_document(
     let (ratio_16, ratio_50, ratio_84, over_two) = error_ratio_quantiles(error_ratios);
     out.push_str(
         "The rate above is one threshold on `r = |ρ̂ − ρ_true| / σ̂`: a voxel covers when \
-         `r ≤ 1`. The rest of that distribution says *how* far from covered it is. For a \
-         Gaussian posterior of the right width the distribution of `r = |Z|` is fixed — its \
-         16th, 50th and 84th percentiles are 0.500, 0.674 and 1.000, and 31.7% of it sits \
-         above one bar — so the measured median divided by 0.674 is the factor this σ map \
-         would have to grow by, and the spread of the same row across datasets says whether \
-         that factor is a scale error in the posterior or an accident of one draw.\n\n",
+         `r ≤ 1`. The rest of that distribution says *how* far from covered it is. The \
+         reference is the exact posterior's own row, measured by `umbra posterior` \
+         (`docs/calibration/posterior-l0.md`): 0.191 / 0.669 / 1.370. The Gaussian column \
+         beside it is what a *Gaussian* posterior of the right width would produce, and it is \
+         shown because it is where this criterion began, not because this model has that \
+         shape.\n\n",
     );
-    out.push_str("| | observed | right width |\n|---|---|---|\n");
-    out.push_str(&format!("| 16th percentile | {ratio_16:.2} | 0.500 |\n"));
-    out.push_str(&format!("| 50th percentile | {ratio_50:.2} | 0.674 |\n"));
-    out.push_str(&format!("| 84th percentile | {ratio_84:.2} | 1.000 |\n"));
+    out.push_str("| | observed | sampled posterior | Gaussian |\n|---|---|---|---|\n");
     out.push_str(&format!(
-        "| Share above one bar | {over_two:.3} | 0.683 |\n\n"
+        "| 16th percentile | {ratio_16:.2} | {:.3} | {:.3} |\n",
+        SAMPLED_WIDTH_REFERENCE[0], HALF_NORMAL_WIDTH_REFERENCE[0]
     ));
     out.push_str(&format!(
-        "So the bars would need to be **{:.1}×** wider for their own 68.27% claim to \
-         hold. That is a measurement of the miss, not a proposed repair: a factor fitted \
-         on this campaign's own datasets would make the criterion circular, and #136 \
+        "| 50th percentile | {ratio_50:.2} | {:.3} | {:.3} |\n",
+        SAMPLED_WIDTH_REFERENCE[1], HALF_NORMAL_WIDTH_REFERENCE[1]
+    ));
+    out.push_str(&format!(
+        "| 84th percentile | {ratio_84:.2} | {:.3} | {:.3} |\n",
+        SAMPLED_WIDTH_REFERENCE[2], HALF_NORMAL_WIDTH_REFERENCE[2]
+    ));
+    out.push_str(&format!(
+        "\n{over_two:.3} of this map's voxels sit above one bar, where the Gaussian \
+         reference puts 31.7%.\n\n"
+    ));
+    out.push_str(&format!(
+        "So the bars would need to be **{:.1}×** wider at the median to reproduce the \
+         sampled row. That is a measurement of the miss, not a proposed repair: a factor \
+         fitted on this campaign's own datasets would make the criterion circular, and #136 \
          already measured that the width is shared by every replicate — which points at \
          the posterior the bars come from rather than at their placement.\n\n",
         if ratio_50.is_finite() {
-            f64::from(ratio_50) / 0.674_489_75
+            f64::from(ratio_50) / f64::from(SAMPLED_WIDTH_REFERENCE[1])
         } else {
             f64::NAN
         }
@@ -1051,7 +1076,7 @@ fn bootstrap_document(
         100.0 / (f64::from(replicates).max(1.0)).sqrt()
     ));
 
-    let width_ok = width_criterion(ratio_16, ratio_50, ratio_84);
+    let width_ok = width_against([ratio_16, ratio_50, ratio_84], SAMPLED_WIDTH_REFERENCE);
     out.push_str("## Verdict\n\n");
     out.push_str(&format!(
         "Coverage {:.3} with Wilson [{:.3}, {:.3}]; nominal 0.6827 is {} the interval.\n\n",
@@ -1079,18 +1104,20 @@ fn bootstrap_document(
     // is what a replacement posterior has to reproduce and what the Laplace map
     // gets wrong at both ends as well as in scale.
     out.push_str(&format!(
-        "\nThe interval's *shape* is the second criterion: the three percentiles of `r` are \
-         within 10% of the half-normal's 0.500 / 0.674 / 1.000 when a σ map has the width \
-         it claims, so a map either clears that row or records by how much it misses. This \
-         one {}. The line below is what `tools/width-verdict.sh` reads.\n\n",
+        "\nThe interval's *shape* is the second criterion, and its reference is the exact \
+         posterior's row: the three percentiles of `r` are within 10% of 0.191 / 0.669 / \
+         1.370 when a σ map has the width this model's posterior has. This one {}. The half-\
+         normal row stays in the table above as the Gaussian reference, because the distance \
+         between the two rows is what the sampler measured. The line below is what \
+         `tools/width-verdict.sh` reads.\n\n",
         if width_ok { "clears it" } else { "does not" }
     ));
     out.push_str(&format!(
         "<!-- bootstrap-width-verdict engine={} p16={ratio_16:.2} p50={ratio_50:.2} \
-         p84={ratio_84:.2} factor={:.2} width_ok={width_ok} -->\n",
+         p84={ratio_84:.2} ref=sampled factor={:.2} width_ok={width_ok} -->\n",
         kind.id(),
         if ratio_50.is_finite() {
-            f64::from(ratio_50) / 0.674_489_75
+            f64::from(ratio_50) / f64::from(SAMPLED_WIDTH_REFERENCE[1])
         } else {
             f64::NAN
         }
@@ -1238,35 +1265,34 @@ fn posterior_document(
         }
     ));
 
-    let width_ok = width_criterion(ratio.0, ratio.1, ratio.2);
-    out.push_str("### Is the marginal the width it claims?\n\n");
+    let gaussian = width_criterion(ratio.0, ratio.1, ratio.2);
+    out.push_str("### The row the criterion is stated against\n\n");
     out.push_str(
-        "This is #108's first criterion, stated as the shape it measures. Each observed voxel \
-         contributes `r = |mean − truth| / σ`; if `σ` is the marginal's own width from a \
-         Gaussian posterior, `r` is half-normal whatever the field it came from. The recorded \
-         bootstrap row is p16 2.41 / p50 8.07 / p84 23.85 — a factor 11.96 out — and the \
-         question this table asks is whether that is the estimator's fault or the reference's.\n\n",
+        "Each observable voxel contributes `r = |mean − truth| / σ`. This table is the \
+         reference #108's first criterion is stated against: the bootstrap's own `r` row is \
+         asked to reproduce these three numbers, because they are what a correct posterior on \
+         this prior produces. The Gaussian column is the half-normal — what a Gaussian \
+         posterior would give — and it is recorded to say by how much this model is not one, \
+         not as a bar the sampler failed.\n\n",
     );
-    out.push_str("| | sampled posterior | half-normal |\n|---|---|---|\n");
+    out.push_str("| | sampled posterior | Gaussian reference |\n|---|---|---|\n");
     out.push_str(&format!("| 16th of `r` | {:.3} | 0.500 |\n", ratio.0));
     out.push_str(&format!("| 50th of `r` | {:.3} | 0.674 |\n", ratio.1));
     out.push_str(&format!("| 84th of `r` | {:.3} | 1.000 |\n", ratio.2));
     out.push_str(&format!("| Above 2 | {:.4} | 0.0455 |\n\n", ratio.3));
     out.push_str(&format!(
-        "All three percentiles within 10% of the half-normal's: **{}**.\n\n",
-        if width_ok { "yes" } else { "no" }
+        "All three percentiles within 10% of the Gaussian reference's: **{}**. {}\n\n",
+        if gaussian { "yes" } else { "no" },
+        if fits {
+            "A converged chain sitting this far from Gaussian is the measurement, not a \
+             defect: a Huber–TV prior holds most voxels in long flat runs and leaves a few \
+             nearly free, so the marginal is sharply peaked with heavy tails, its inner sixth \
+             narrows and its upper sixth widens. These three numbers are therefore the \
+             criterion's reference, and the bootstrap is asked to reproduce them."
+        } else {
+            "The chain has not converged, so this row is not a reference yet."
+        }
     ));
-    if fits {
-        out.push_str(
-            "A miss here while the chain has converged — `R̂` under 1.1 and a fit no worse \
-             than the truth's — is a statement about the *criterion* rather than about the \
-             sampler. A Huber–TV prior holds most voxels in long flat runs and leaves a few \
-             nearly free, so the marginal is sharply peaked with heavy tails; `r` inherits \
-             them, its inner sixth narrows and its upper sixth widens, and a half-normal is \
-             not the shape this model's posterior has. The sampled row above is then the \
-             reference the criterion should be stated against.\n\n",
-        );
-    }
 
     out.push_str("## Coverage at the stated rate\n\n");
     out.push_str(
@@ -1335,7 +1361,7 @@ fn posterior_document(
         }
     ));
     out.push_str(&format!(
-        "<!-- posterior-verdict model=l0 beta={:.0} datasets={} coverage={:.4} low={:.4} high={:.4} contains_nominal={} rhat={:.3} nll_excess={:.1} tau={:.2} tau_truth={:.2} fits={} mixed={} width_p16={:.3} width_p50={:.3} width_p84={:.3} width_ok={} -->\n",
+        "<!-- posterior-verdict model=l0 beta={:.0} datasets={} coverage={:.4} low={:.4} high={:.4} contains_nominal={} rhat={:.3} nll_excess={:.1} tau={:.2} tau_truth={:.2} fits={} mixed={} width_p16={:.3} width_p50={:.3} width_p84={:.3} gaussian_ok={} -->\n",
         prior.beta,
         datasets,
         sampled.0,
@@ -1351,7 +1377,7 @@ fn posterior_document(
         ratio.0,
         ratio.1,
         ratio.2,
-        width_ok
+        gaussian
     ));
     out.push_str(&format!(
         "\nReproduced by `cargo run --release -p umbra-cli -- posterior --scene {} \
@@ -1673,6 +1699,26 @@ mod tests {
         assert!(!width_criterion(2.41, 8.07, 23.85));
         // A map that produced nothing is not a pass.
         assert!(!width_criterion(f32::NAN, f32::NAN, f32::NAN));
+    }
+
+    #[test]
+    fn the_criterion_uses_the_sampled_row_as_its_reference() {
+        // The exact posterior's own row, recorded in
+        // `docs/calibration/posterior-l0.md`, is what a σ map is asked to
+        // reproduce.
+        assert!(width_against(
+            SAMPLED_WIDTH_REFERENCE,
+            SAMPLED_WIDTH_REFERENCE
+        ));
+        // The bootstrap along the same row: wrong at every percentile, by
+        // 12.6×, 12.1× and 17.4×.
+        assert!(!width_against([2.41, 8.07, 23.85], SAMPLED_WIDTH_REFERENCE));
+        // The Gaussian row disagrees at the inner and outer sixth — which is
+        // the finding, since the two rows cannot both be the criterion.
+        assert!(!width_against(
+            HALF_NORMAL_WIDTH_REFERENCE,
+            SAMPLED_WIDTH_REFERENCE
+        ));
     }
 
     #[test]

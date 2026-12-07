@@ -1,0 +1,22 @@
+# A11's last recorded field-posterior gates, one line per model.
+#
+# The campaign compares itself against the line for its own model. `fits`,
+# `mixed` and `contains_nominal` are the three things that make the sampled `r`
+# row trustworthy enough to be the bootstrap's reference: the chain found the
+# posterior (the fit is not materially worse than the truth's), it converged on
+# every dataset, and its own intervals hold 68.27% of the coverage they claim.
+# The width row itself is not compared — a campaign that moves it is already an
+# issue for whoever reads the report.
+#
+# Within a model, a run is comparable only when it used at least as many
+# datasets as the record.
+#
+# Update the line in the same commit as the report that changes it; never on its
+# own. CI opens an issue when a comparable run moves a gate.
+#
+# l0: `docs/calibration/posterior-l0.md` — 3 datasets × 2 000 draws per voxel,
+# seed 0xb, 641 observable voxels. Coverage 0.6895 [0.6685, 0.7098] holds
+# 68.27%; median split-R̂ 1.000 with no dataset above 1.1; the sampled mean's
+# Poisson NLL is 2.3 nats better than the truth's. The row it publishes,
+# 0.191 / 0.669 / 1.370, is #108's first criterion.
+gates model=l0 datasets=3 fits=true mixed=true contains_nominal=true gaussian_ok=false width_p16=0.191 width_p50=0.669 width_p84=1.370

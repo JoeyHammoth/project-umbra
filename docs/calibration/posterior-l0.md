@@ -11,7 +11,7 @@ The Laplace map is the curvature of the posterior at an estimate. This campaign 
 | Datasets | 3 |
 | Draws per voxel | 2000 |
 | Seed | `0xb` |
-| Cost | 145.9 s total |
+| Cost | 112.3 s total |
 | Voxels | 641 observable of 1024 |
 
 ## Does the chain mix?
@@ -39,20 +39,18 @@ Coverage is the criterion; this row is the diagnosis. `σ` averaged over the obs
 | Mean optical depth of the truth | 4367.30 |
 | σ / RMS | 1.034 |
 
-### Is the marginal the width it claims?
+### The row the criterion is stated against
 
-This is #108's first criterion, stated as the shape it measures. Each observed voxel contributes `r = |mean − truth| / σ`; if `σ` is the marginal's own width from a Gaussian posterior, `r` is half-normal whatever the field it came from. The recorded bootstrap row is p16 2.41 / p50 8.07 / p84 23.85 — a factor 11.96 out — and the question this table asks is whether that is the estimator's fault or the reference's.
+Each observable voxel contributes `r = |mean − truth| / σ`. This table is the reference #108's first criterion is stated against: the bootstrap's own `r` row is asked to reproduce these three numbers, because they are what a correct posterior on this prior produces. The Gaussian column is the half-normal — what a Gaussian posterior would give — and it is recorded to say by how much this model is not one, not as a bar the sampler failed.
 
-| | sampled posterior | half-normal |
+| | sampled posterior | Gaussian reference |
 |---|---|---|
 | 16th of `r` | 0.191 | 0.500 |
 | 50th of `r` | 0.669 | 0.674 |
 | 84th of `r` | 1.370 | 1.000 |
 | Above 2 | 0.0400 | 0.0455 |
 
-All three percentiles within 10% of the half-normal's: **no**.
-
-A miss here while the chain has converged — `R̂` under 1.1 and a fit no worse than the truth's — is a statement about the *criterion* rather than about the sampler. A Huber–TV prior holds most voxels in long flat runs and leaves a few nearly free, so the marginal is sharply peaked with heavy tails; `r` inherits them, its inner sixth narrows and its upper sixth widens, and a half-normal is not the shape this model's posterior has. The sampled row above is then the reference the criterion should be stated against.
+All three percentiles within 10% of the Gaussian reference's: **no**. A converged chain sitting this far from Gaussian is the measurement, not a defect: a Huber–TV prior holds most voxels in long flat runs and leaves a few nearly free, so the marginal is sharply peaked with heavy tails, its inner sixth narrows and its upper sixth widens. These three numbers are therefore the criterion's reference, and the bootstrap is asked to reproduce them.
 
 ## Coverage at the stated rate
 
@@ -71,6 +69,6 @@ Sampled coverage 0.690 with Wilson [0.669, 0.710] — 68.27% is inside it; media
 
 The sampled mean's Poisson NLL differs from the truth's by -2.3 nats, at mean optical depth 4369.10 against the truth's 4367.30. So the chains agree about the posterior and not merely about their starting point.
 
-<!-- posterior-verdict model=l0 beta=1000 datasets=3 coverage=0.6895 low=0.6685 high=0.7098 contains_nominal=true rhat=1.000 nll_excess=-2.3 tau=4369.10 tau_truth=4367.30 fits=true mixed=true width_p16=0.191 width_p50=0.669 width_p84=1.370 width_ok=false -->
+<!-- posterior-verdict model=l0 beta=1000 datasets=3 coverage=0.6895 low=0.6685 high=0.7098 contains_nominal=true rhat=1.000 nll_excess=-2.3 tau=4369.10 tau_truth=4367.30 fits=true mixed=true width_p16=0.191 width_p50=0.669 width_p84=1.370 gaussian_ok=false -->
 
 Reproduced by `cargo run --release -p umbra-cli -- posterior --scene web/src/scenes/default.json --datasets 3 --steps 6000 --leapfrogs 12 --warmup 1000 --thin 3 --beta 1000 --seed 11 --report docs/calibration/posterior-l0.md`.
