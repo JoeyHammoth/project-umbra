@@ -1536,7 +1536,7 @@ impl Core {
         scales_voxels: &[f32],
         windows: u32,
     ) -> Result<SrtOutcome, CoreError> {
-        if windows < 2 || windows > MAX_SPRT_WINDOWS {
+        if !(2..=MAX_SPRT_WINDOWS).contains(&windows) {
             return Err(CoreError::new(
                 "windows",
                 format!("a trace needs 2..={MAX_SPRT_WINDOWS} exposure windows, got {windows}"),
@@ -1580,10 +1580,10 @@ impl Core {
         let mut rng = Philox::new(SPRT_SEED, SPRT_STREAM);
         for (ray, &total) in observation.counts.iter().enumerate() {
             let mut remaining = total.max(0.0) as u64;
-            for window in 0..count - 1 {
+            for (window, slot) in increments.iter_mut().enumerate().take(count - 1) {
                 let share = 1.0 / (count - window) as f64;
                 let drawn = rng.binomial(remaining, share).min(remaining);
-                increments[window][ray] = drawn as f32;
+                slot[ray] = drawn as f32;
                 remaining -= drawn;
             }
             increments[count - 1][ray] = remaining as f32;
