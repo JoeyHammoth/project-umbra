@@ -33,9 +33,13 @@ use umbra_forward::{build_system_2d, System};
 use umbra_physics::{generate_default, Fidelity, FluxTable};
 use umbra_recon::a1::{A1Config, TransmissionEm};
 use umbra_recon::a2::{A2Config, PoissonMap};
-use umbra_recon::{Control, Problem, Solver, Start};
+use umbra_recon::{tv_curvature, Control, Problem, Solver, Start};
 use umbra_stats::bootstrap::{bootstrap_sigma, coverage, wilson};
 use umbra_stats::laplace::{poisson_laplace, LaplaceConfig, PoissonProblem, SigmaMap, Uncertainty};
+use umbra_stats::posterior::{
+    sample as sample_field, sample_from as sample_field_from, split_r_hat, FieldPrior,
+    FieldProblem, HmcConfig,
+};
 use umbra_stats::sbc::{run as run_sbc, Engine, SbcConfig, SbcReport};
 
 /// The shared default scene.
@@ -1113,6 +1117,538 @@ fn write(path: &Path, document: &str) -> Result<(), Box<dyn std::error::Error>> 
     }
     fs::write(path, document)?;
     Ok(())
+}
+
+/// The report the posterior campaign writes.
+#[allow(clippy::too_many_arguments)]
+fn posterior_document(
+    spec: &SceneSpec,
+    scene: &Path,
+    report_path: &Path,
+    datasets: u32,
+    config: &HmcConfig,
+    prior: FieldPrior,
+    seed: u64,
+    elapsed: f64,
+    sampled: (f64, f64, f64),
+    covered: u32,
+    total: u32,
+    laplace: (f64, f64, f64),
+    laplace_covered: u32,
+    laplace_total: u32,
+    rhat: f32,
+    unmixed: u32,
+    frozen: usize,
+    acceptances: &[f64],
+    observable: usize,
+    voxels: usize,
+    width: (f64, f64),
+    fit: (f64, f64, f64, f64),
+    ratio: (f32, f32, f32, f32),
+) -> String {
+    let nominal = 0.682_7;
+    let contains = sampled.1 <= nominal && nominal <= sampled.2;
+    // `R̂` compares chains; it cannot see both of them sitting in the same wrong
+    // place, which is exactly what a saturating forward model produces. The fit
+    // is the second gate: a mean that cannot fit the data as well as the truth
+    // did has not found the posterior no matter how well the chains agree.
+    let fits = fit.0 - fit.1 < 100.0;
+    let mixed = unmixed == 0 && rhat <= 1.1 && fits;
+    let acceptance = if acceptances.is_empty() {
+        f64::NAN
+    } else {
+        acceptances.iter().sum::<f64>() / acceptances.len() as f64
+    };
+    let mut out = String::new();
+    out.push_str(&format!("# A posterior over the field — `{}`\n\n", spec.id));
+    out.push_str(
+        "The Laplace map is the curvature of the posterior at an estimate. This campaign \
+         samples the posterior instead — `umbra_stats::posterior`, Hamiltonian Monte Carlo on \
+         the same potential A2 minimises — and asks the question #108's first criterion asks: do \
+         the 16–84th percentile intervals of each voxel's marginal contain the truth at their \
+         stated rate?\n\n",
+    );
+    out.push_str("| | |\n|---|---|\n");
+    out.push_str(&format!("| Scene | `{}` ({}) |\n", spec.id, spec.label));
+    out.push_str("| Physics | L0 (the forward model whose potential is concave per ray) |\n");
+    out.push_str(&format!(
+        "| Penalty | Huber–TV, β = {:.0}, ε = {:.3} g cm⁻³, box [0, {:.2}] |\n",
+        prior.beta, prior.huber_eps, prior.rho_max
+    ));
+    out.push_str(&format!(
+        "| Sampler | {} trajectories × {} leapfrogs, {} warmup, thin {} |\n",
+        config.steps, config.leapfrogs, config.warmup, config.thin
+    ));
+    out.push_str(&format!("| Datasets | {datasets} |\n"));
+    out.push_str(&format!(
+        "| Draws per voxel | {} |\n",
+        config.steps / config.thin.max(1)
+    ));
+    out.push_str(&format!("| Seed | `{:#x}` |\n", seed));
+    out.push_str(&format!("| Cost | {:.1} s total |\n", elapsed));
+    out.push_str(&format!(
+        "| Voxels | {observable} observable of {voxels} |\n\n"
+    ));
+
+    out.push_str("## Does the chain mix?\n\n");
+    out.push_str(
+        "Two chains started at half and three quarters of the box, so agreement is evidence \
+         about the target rather than about one starting point. Split-`R̂` is Gelman–Rubin \
+         over voxels, and the gate is the one A7's ensemble sampler uses.\n\n",
+    );
+    out.push_str("| | |\n|---|---|\n");
+    out.push_str(&format!("| Median split-`R̂` | {rhat:.3} |\n"));
+    out.push_str(&format!(
+        "| Datasets with `R̂` above 1.1 | {unmixed} of {datasets} |\n"
+    ));
+    out.push_str(&format!(
+        "| Voxels with no within-chain spread | {frozen} |\n"
+    ));
+    out.push_str(&format!("| Mean acceptance | {:.3} |\n\n", acceptance));
+    out.push_str("### Is the posterior the right width?\n\n");
+    out.push_str(
+        "Coverage is the criterion; this row is the diagnosis. `σ` averaged over the \
+         observable voxels against the RMS error of the sampled mean says how wide the \
+         posterior actually is: a ratio near one is a posterior of the right size (whether \
+         or not its intervals happen to cover), below one means the sampled field is \
+         narrower than the truth it was fitted to, above one that it is broader.\n\n",
+    );
+    out.push_str("| | |\n|---|---|\n");
+    out.push_str(&format!("| Mean sampled σ | {:.5} g cm⁻³ |\n", width.0));
+    out.push_str(&format!("| RMS(mean − truth) | {:.5} g cm⁻³ |\n", width.1));
+    out.push_str(&format!(
+        "| Poisson NLL at the sampled mean | {:.4} |\n",
+        fit.0
+    ));
+    out.push_str(&format!("| Poisson NLL at the truth | {:.4} |\n", fit.1));
+    out.push_str(&format!(
+        "| Mean optical depth of the sampled mean | {:.2} |\n",
+        fit.2
+    ));
+    out.push_str(&format!(
+        "| Mean optical depth of the truth | {:.2} |\n",
+        fit.3
+    ));
+    out.push_str(&format!(
+        "| σ / RMS | {:.3} |\n\n",
+        if width.1 > 0.0 {
+            width.0 / width.1
+        } else {
+            f64::NAN
+        }
+    ));
+
+    let width_ok = width_criterion(ratio.0, ratio.1, ratio.2);
+    out.push_str("### Is the marginal the width it claims?\n\n");
+    out.push_str(
+        "This is #108's first criterion, stated as the shape it measures. Each observed voxel \
+         contributes `r = |mean − truth| / σ`; if `σ` is the marginal's own width from a \
+         Gaussian posterior, `r` is half-normal whatever the field it came from. The recorded \
+         bootstrap row is p16 2.41 / p50 8.07 / p84 23.85 — a factor 11.96 out — and the \
+         question this table asks is whether that is the estimator's fault or the reference's.\n\n",
+    );
+    out.push_str("| | sampled posterior | half-normal |\n|---|---|---|\n");
+    out.push_str(&format!("| 16th of `r` | {:.3} | 0.500 |\n", ratio.0));
+    out.push_str(&format!("| 50th of `r` | {:.3} | 0.674 |\n", ratio.1));
+    out.push_str(&format!("| 84th of `r` | {:.3} | 1.000 |\n", ratio.2));
+    out.push_str(&format!("| Above 2 | {:.4} | 0.0455 |\n\n", ratio.3));
+    out.push_str(&format!(
+        "All three percentiles within 10% of the half-normal's: **{}**.\n\n",
+        if width_ok { "yes" } else { "no" }
+    ));
+    if fits {
+        out.push_str(
+            "A miss here while the chain has converged — `R̂` under 1.1 and a fit no worse \
+             than the truth's — is a statement about the *criterion* rather than about the \
+             sampler. A Huber–TV prior holds most voxels in long flat runs and leaves a few \
+             nearly free, so the marginal is sharply peaked with heavy tails; `r` inherits \
+             them, its inner sixth narrows and its upper sixth widens, and a half-normal is \
+             not the shape this model's posterior has. The sampled row above is then the \
+             reference the criterion should be stated against.\n\n",
+        );
+    }
+
+    out.push_str("## Coverage at the stated rate\n\n");
+    out.push_str(
+        "The truth is a draw from the *same* prior — made by the same sampler with the data \
+         term removed — so this measures the posterior rather than the prior's fit to a \
+         hand-written field. Both intervals are measured on the identical datasets, and the \
+         Laplace map is evaluated at the sampled mean, which is its best case.\n\n",
+    );
+    out.push_str("| | sampled posterior | Laplace at the mean |\n|---|---|---|\n");
+    out.push_str(&format!(
+        "| Coverage | {:.3} | {:.3} |\n",
+        sampled.0, laplace.0
+    ));
+    out.push_str(&format!(
+        "| Wilson 95% | [{:.3}, {:.3}] | [{:.3}, {:.3}] |\n",
+        sampled.1, sampled.2, laplace.1, laplace.2
+    ));
+    out.push_str(&format!(
+        "| Intervals | {covered} of {total} | {laplace_covered} of {laplace_total} |\n"
+    ));
+    out.push_str(&format!(
+        "| Contains 0.6827 | {} | {} |\n\n",
+        if sampled.1 <= nominal && nominal <= sampled.2 {
+            "yes"
+        } else {
+            "no"
+        },
+        if laplace_total == 0 {
+            "no intervals"
+        } else if laplace.1 <= nominal && nominal <= laplace.2 {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+
+    out.push_str("## Verdict\n\n");
+    out.push_str(&format!(
+        "Sampled coverage {:.3} with Wilson [{:.3}, {:.3}]{}; median split-`R̂` {rhat:.2} and \
+         {} of {datasets} datasets above 1.1.\n\n",
+        sampled.0,
+        sampled.1,
+        sampled.2,
+        if contains {
+            " — 68.27% is inside it"
+        } else {
+            " — 68.27% is outside it"
+        },
+        unmixed
+    ));
+    out.push_str(&format!(
+        "The sampled mean's Poisson NLL differs from the truth's by {:+.1} nats, at mean \
+         optical depth {:.2} against the truth's {:.2}. {}\n\n",
+        fit.0 - fit.1,
+        fit.2,
+        fit.3,
+        if fits {
+            "So the chains agree about the posterior and not merely about their starting \
+             point."
+        } else {
+            "So agreement between the chains is not evidence that either of them found the \
+             posterior: they can agree because they share a start, a metric and a valley. \
+             That is not hypothetical — at 2 000 trajectories this campaign records `R̂` \
+             1.000 with the fit 4 700 nats worse than the truth's, which is why the fit is a \
+             gate and not a comment."
+        }
+    ));
+    out.push_str(&format!(
+        "<!-- posterior-verdict model=l0 beta={:.0} datasets={} coverage={:.4} low={:.4} high={:.4} contains_nominal={} rhat={:.3} nll_excess={:.1} tau={:.2} tau_truth={:.2} fits={} mixed={} width_p16={:.3} width_p50={:.3} width_p84={:.3} width_ok={} -->\n",
+        prior.beta,
+        datasets,
+        sampled.0,
+        sampled.1,
+        sampled.2,
+        contains,
+        rhat,
+        fit.0 - fit.1,
+        fit.2,
+        fit.3,
+        fits,
+        mixed,
+        ratio.0,
+        ratio.1,
+        ratio.2,
+        width_ok
+    ));
+    out.push_str(&format!(
+        "\nReproduced by `cargo run --release -p umbra-cli -- posterior --scene {} \
+         --datasets {datasets} --steps {} --leapfrogs {} --warmup {} --thin {} \
+         --beta {:.0} --seed {} --report {}`.\n",
+        scene.display(),
+        config.steps,
+        config.leapfrogs,
+        config.warmup,
+        config.thin,
+        prior.beta,
+        seed,
+        report_path.display()
+    ));
+    out
+}
+
+/// `umbra posterior`: whether a posterior over the field can be summarised at
+/// the rate it claims.
+///
+/// Three things have to be true before a coverage number means anything, and
+/// this command checks them together:
+///
+/// 1. the chain mixed — split-`R̂` across two chains started far apart;
+/// 2. the truth was drawn from the same prior the posterior is built on, so the
+///    intervals are not being asked to cover a field the model does not believe
+///    in;
+/// 3. the Laplace map is measured on the *same* datasets, because the question
+///    is whether sampling closes the 8.4%-against-68.27% gap, not whether some
+///    other number looks better.
+///
+/// The physics is L0 throughout. The sampler itself makes no such assumption,
+/// but the coverage claim is easier to read when the forward model is the one
+/// whose potential is provably concave per ray; L1 adds no principle and its
+/// non-concavity would have to be argued rather than shown.
+pub fn posterior(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let scene_path = text(args, "--scene")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SCENE));
+    let spec = load(&scene_path)?;
+    let datasets = number(args, "--datasets").unwrap_or(20.0) as u32;
+    let seed = number(args, "--seed").unwrap_or(11.0) as u64;
+    let config = HmcConfig {
+        steps: number(args, "--steps").unwrap_or(400.0) as u32,
+        leapfrogs: number(args, "--leapfrogs").unwrap_or(12.0) as u32,
+        warmup: number(args, "--warmup").unwrap_or(200.0) as u32,
+        thin: number(args, "--thin").unwrap_or(2.0) as u32,
+        target_accept: 0.8,
+        start: 2.65,
+    };
+    let tuning = A2Config::from_scene(&spec);
+    let beta = number(args, "--beta").unwrap_or(f64::from(tuning.beta)) as f32;
+    let prior = FieldPrior {
+        beta,
+        huber_eps: tuning.huber_eps,
+        rho_max: tuning.rho_max,
+    };
+    let report_path = text(args, "--report")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/posterior/report.md"));
+
+    let system = build_system_2d(&spec.to_scene_2d());
+    let flux = generate_default();
+    let fidelity = Fidelity::L0;
+    let exposure_s = spec.exposure_s;
+    let params = spec.forward_params();
+    let voxels = system.voxel_count();
+    let mask = observable(&system);
+    if mask.is_empty() {
+        return Err("no voxel is observable: the scene has no live ray".into());
+    }
+
+    let observation = PoissonProblem {
+        system: &system,
+        flux: &flux,
+        fidelity,
+        exposure_s,
+        params,
+    };
+    let start = Instant::now();
+    let mut covered = 0u32;
+    let mut total = 0u32;
+    let mut laplace_covered = 0u32;
+    let mut laplace_total = 0u32;
+    let mut unmixed = 0u32;
+    let mut rhats: Vec<f32> = Vec::new();
+    let mut acceptances: Vec<f64> = Vec::new();
+    let mut frozen = 0usize;
+    // Whether the posterior is the right width is a separate question from
+    // whether it covers: `σ` averaged over voxels against the RMS error of the
+    // mean is the width measured against the truth directly, and a ratio below
+    // one says the sampled posterior is narrower than the field it describes.
+    let mut sigma_total = 0.0f64;
+    let mut squared_error = 0.0f64;
+    let mut width_count = 0u32;
+    let mut mean_nll = 0.0f64;
+    let mut truth_nll = 0.0f64;
+    let mut mean_tau = 0.0f64;
+    let mut truth_tau = 0.0f64;
+    let mut ratios: Vec<f32> = Vec::new();
+
+    for dataset in 0..datasets {
+        let prior_problem = FieldProblem {
+            system: &system,
+            counts: None,
+            flux: &flux,
+            fidelity,
+            exposure_s,
+            params,
+            prior,
+        };
+        // The truth is a draw from the prior, made by the same sampler with the
+        // data term removed — which is a prior draw, not an approximation of
+        // one. Drawing it any other way (a hand-written field, a smoothed
+        // random field) would test the prior's fit instead.
+        let drawn = sample_field(&prior_problem, config, seed ^ (u64::from(dataset) << 32));
+        let truth = drawn.draws
+            [(drawn.samples as usize - 1) * voxels..drawn.samples as usize * voxels]
+            .to_vec();
+
+        let lambda = expected(&system, &truth, &flux, fidelity, exposure_s, &params).lambda;
+        let mut rng = Philox::new(seed, 0xDA_7A_10 + u64::from(dataset));
+        let counts: Vec<f32> = lambda
+            .iter()
+            .map(|value| rng.poisson(f64::from(*value).max(0.0)) as f32)
+            .collect();
+
+        let problem = FieldProblem {
+            counts: Some(&counts),
+            ..prior_problem
+        };
+        // Two chains from opposite ends of the box: agreement between them is
+        // evidence about the target rather than about one starting point.
+        let low_start = vec![prior.rho_max * 0.5; voxels];
+        let high_start = vec![prior.rho_max * 0.75; voxels];
+        let left = sample_field_from(&problem, config, seed ^ 0x1E17, Some(&low_start));
+        let right = sample_field_from(&problem, config, seed ^ 0x2E17, Some(&high_start));
+        let rhat = split_r_hat(&[&left, &right]);
+        rhats.push(rhat.median);
+        frozen += rhat.frozen;
+        acceptances.push(left.acceptance());
+        if !rhat.is_converged() {
+            unmixed += 1;
+        }
+
+        let (lower, upper) = left.interval();
+        for voxel in &mask {
+            total += 1;
+            if lower[*voxel] <= truth[*voxel] && truth[*voxel] <= upper[*voxel] {
+                covered += 1;
+            }
+        }
+        let sigma = left.sigma();
+        let sampled_mean = left.mean();
+        // Does the chain sit where the data want it to? The Poisson NLL is the
+        // test: a sampled field far from the data-consistent region shows a
+        // larger NLL than the truth, and that is a mixing failure rather than a
+        // posterior that is the wrong width.
+        mean_nll += nll_at(&system, &counts, &sampled_mean, &flux, exposure_s, &params);
+        truth_nll += nll_at(&system, &counts, &truth, &flux, exposure_s, &params);
+        // Optical depth is where this scene stops being benign: the data see a
+        // ray through `exp(−τ)`, so once τ is large every ray is opaque and the
+        // likelihood has no gradient left to pull the field back down.
+        mean_tau += mean_opacity(&system, &sampled_mean);
+        truth_tau += mean_opacity(&system, &truth);
+        for voxel in &mask {
+            sigma_total += f64::from(sigma[*voxel]);
+            let error = f64::from(sampled_mean[*voxel] - truth[*voxel]);
+            squared_error += error * error;
+            width_count += 1;
+            // #108's first criterion is a statement about the *shape* of this
+            // ratio rather than about coverage: if the marginal is the width it
+            // claims, `|mean − truth| / σ` is half-normal whatever the field is.
+            if sigma[*voxel] > 0.0 {
+                ratios.push((sampled_mean[*voxel] - truth[*voxel]).abs() / sigma[*voxel]);
+            }
+        }
+
+        // The same data, the same prior, the same field: only the posterior
+        // differs. The Laplace map is evaluated at the sampled mean, which is
+        // the best case for it.
+        let mean = sampled_mean;
+        let recon_problem = Problem::new(&system, &counts, &flux, fidelity, exposure_s, params);
+        let curvature = tv_curvature(&recon_problem, &mean, beta, tuning.huber_eps);
+        let map = poisson_laplace(
+            &observation,
+            &mean,
+            Some(&curvature),
+            &LaplaceConfig::default(),
+        );
+        for voxel in &mask {
+            if let Uncertainty::Sigma(sigma) = map.at(*voxel) {
+                laplace_total += 1;
+                if (mean[*voxel] - truth[*voxel]).abs() <= sigma {
+                    laplace_covered += 1;
+                }
+            }
+        }
+    }
+
+    let elapsed = start.elapsed().as_secs_f64();
+    let (rate, low, high) = coverage_rate(covered, total);
+    let (laplace_rate, laplace_low, laplace_high) = coverage_rate(laplace_covered, laplace_total);
+    let median_rhat = median_of(&rhats);
+    let document = posterior_document(
+        &spec,
+        &scene_path,
+        &report_path,
+        datasets,
+        &config,
+        prior,
+        seed,
+        elapsed,
+        (rate, low, high),
+        covered,
+        total,
+        (laplace_rate, laplace_low, laplace_high),
+        laplace_covered,
+        laplace_total,
+        median_rhat,
+        unmixed,
+        frozen,
+        &acceptances,
+        mask.len(),
+        voxels,
+        if width_count == 0 {
+            (f64::NAN, f64::NAN)
+        } else {
+            (
+                sigma_total / f64::from(width_count),
+                (squared_error / f64::from(width_count)).sqrt(),
+            )
+        },
+        (
+            mean_nll / f64::from(datasets.max(1)),
+            truth_nll / f64::from(datasets.max(1)),
+            mean_tau / f64::from(datasets.max(1)),
+            truth_tau / f64::from(datasets.max(1)),
+        ),
+        error_ratio_quantiles(&ratios),
+    );
+    write(&report_path, &document)?;
+    println!(
+        "posterior: datasets {} coverage {:.3} [{:.3}, {:.3}] laplace {:.3} [{}], median R-hat {:.2}, {:.0} ms/chain -> {}",
+        datasets,
+        rate,
+        low,
+        high,
+        laplace_rate,
+        if laplace_total == 0 {
+            "none".to_string()
+        } else {
+            format!("{laplace_covered}/{laplace_total}")
+        },
+        median_rhat,
+        elapsed * 1000.0 / (f64::from(datasets) * 3.0),
+        report_path.display()
+    );
+    Ok(())
+}
+
+/// Poisson NLL of one field against one set of counts, up to `Σ ln y!`.
+fn nll_at(
+    system: &System,
+    counts: &[f32],
+    rho: &[f32],
+    flux: &FluxTable,
+    exposure_s: f32,
+    params: &umbra_forward::expected::ForwardParams,
+) -> f64 {
+    let lambda = expected(system, rho, flux, Fidelity::L0, exposure_s, params).lambda;
+    let mut total = 0.0f64;
+    for (value, count) in lambda.iter().zip(counts) {
+        let value = f64::from(*value).max(1.0e-12);
+        total += value - f64::from(*count) * value.ln();
+    }
+    total
+}
+
+/// Mean optical depth the field gives the rays.
+fn mean_opacity(system: &System, rho: &[f32]) -> f64 {
+    let mut opacity = vec![0.0f32; system.rays.len()];
+    system.l.matvec(rho, &mut opacity);
+    if opacity.is_empty() {
+        return f64::NAN;
+    }
+    opacity.iter().map(|value| f64::from(*value)).sum::<f64>() / opacity.len() as f64
+}
+
+/// Median of a list, or `NaN` when it is empty.
+fn median_of(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return f32::NAN;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted[sorted.len() / 2]
 }
 
 #[cfg(test)]

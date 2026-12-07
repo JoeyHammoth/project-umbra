@@ -8,6 +8,7 @@
 pub mod bootstrap;
 pub mod laplace;
 pub mod lee;
+pub mod posterior;
 pub mod profile;
 pub mod sbc;
 pub mod scan;
@@ -21,6 +22,10 @@ pub use lee::{
     euler_characteristic_2d, euler_characteristic_3d, lee_calibrate, lee_calibrate_with, lee_toy,
     lee_toys, rate_estimate, toys_to_decide, LeeCalibration, LeeConfig, RateEstimate, ToyResult,
     MAX_LEE_WORKERS,
+};
+pub use posterior::{
+    sample as sample_posterior, sample_from as sample_posterior_from, split_r_hat, Chain,
+    FieldPrior, FieldProblem, HmcConfig, SplitRhat,
 };
 pub use profile::{
     profile_candidate, profile_p, CandidateProfile, NuisanceFit, NuisancePrior, ProfilerConfig,
