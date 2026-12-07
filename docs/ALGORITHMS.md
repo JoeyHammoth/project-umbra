@@ -304,6 +304,20 @@ not a re-measured one, and the caption says when it was reused; the browser
 check changes the toy count after sampling and requires the map to come back
 marked as reused rather than re-run.
 
+**Where the 7.3 s of a return trip goes.** A probe that timestamps every worker
+post and every IndexedDB call (the built page, this machine) split a 4 200 → 3 600
+return of **7.7 s** into **5.4 s of worker time**, **1.2 s of cache eviction**,
+**0.7 s of cache writes**, and the balance in the commit and the repaint. Inside
+the worker time `UNCERTAINTY` is **4.40 s**, `MCMC` 0.38 s, the four assembly
+stages 0.38 s together and the four downstream ones 0.19 s — and all ten tasks
+were cache *misses*. The store keeps 16 entries, two exposures' pipelines write
+21, and eviction is oldest-first, so a return trip re-runs one `UNCERTAINTY` fit
+(a conjugate-gradient solve per voxel) rather than the 10 s chain. Once the store
+holds both exposures a third visit costs **2.6 s**, ten hits and 0.2 s of worker
+time; what is left there is ten structured-clone reads and the canvases. The
+eviction pass is the largest non-compute item: it calls `getAll()` after every
+write, re-reading every stored record, which is 1.2 s across ten writes.
+
 **Verdict on the refit bootstrap: it stays, as the recorded negative result.** The
 question this issue kept open was whether the estimator should be deleted once
 the sampled map became the answer. It should not: its report is the measurement
