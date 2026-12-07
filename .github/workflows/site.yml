@@ -1,0 +1,40 @@
+name: Deployed site
+
+# `ci.yml` proves this tree builds and runs in Chrome on a runner. Nothing in it
+# looks at the public URL, and nothing in a pull request can: the deployed bytes
+# are whatever the last `main` push published. A deploy that uploaded a half
+# build, a Pages outage, a base path that stopped matching the project-site URL
+# or a wasm core that 404s are all invisible to the gates and visible to every
+# visitor — so this loads the live page daily and fails if it stops assembling.
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployed-site
+  cancel-in-progress: true
+
+jobs:
+  assembles:
+    name: The live page assembles
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # No `npm ci`: the check drives the runner's Chrome over CDP with Node's
+      # own `fetch` and `WebSocket`, so it has no dependencies to install. The
+      # URL is the script's default, which is also the one in the README.
+      - name: Load the deployed page
+        run: node scripts/check-live.mjs

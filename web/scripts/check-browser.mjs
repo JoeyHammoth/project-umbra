@@ -1027,6 +1027,42 @@ async function main() {
       );
     }
 
+    // Changing the toy count re-runs the whole pipeline, and the reader has
+    // already asked for the sampled bars, so that re-run reaches `POSTERIOR`
+    // again on the same counts. The map must come back marked as reused rather
+    // than as a second chain: a page that resubmitted the task would report a
+    // fresh wait here, and one that dropped the map would report nothing.
+    const reused = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const map = document.querySelector('[data-testid="sampled-map"]');
+        if (!map) return { found: false };
+        return {
+          found: true,
+          reused: map.dataset.reused,
+          seconds: Number(map.dataset.seconds),
+          text: map.textContent ?? '',
+        };
+      })()`,
+      returnByValue: true,
+    });
+    const kept = reused.result?.result?.value;
+    if (!kept?.found) {
+      throw new Error(
+        'the sampled map disappeared when the pipeline re-ran for a new toy count',
+      );
+    }
+    if (kept.reused !== 'true') {
+      throw new Error(
+        `the sampled map was re-run (reused=${String(kept.reused)}) for the same counts, ` +
+          'not kept from the chain already on screen',
+      );
+    }
+    if (!(kept.seconds > 1) || !kept.text.includes('kept from earlier in this session')) {
+      throw new Error(
+        `the reused map does not say where it came from: ${kept.text.slice(0, 200)}`,
+      );
+    }
+
     // The Observatory is a control, not a diagram. The slider is the path a
     // keyboard and a screen reader use, so it is the path this check drives:
     // the schematic must move, the redraw must be measured and inside 100 ms,

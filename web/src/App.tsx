@@ -94,6 +94,21 @@ const SAMPLED_POSTERIOR = {
  */
 const POSTERIOR_CHAIN = { steps: 6000, leapfrogs: 12, warmup: 1000, thin: 3 } as const;
 
+/**
+ * One chain's σ map, with the wait it cost.
+ *
+ * `reused` is not the bus answering from its own store: it says this run took a
+ * map an earlier run on the same counts produced, so the caption can report a
+ * wait that already happened instead of one it did not measure.
+ */
+type SampledMap = {
+  sigma: Float32Array;
+  frozen: number;
+  samples: number;
+  seconds: number;
+  reused: boolean;
+};
+
 /** Midpoint of one axis' flattened `[min, max]` interval. */
 function midpoint(flat: Float32Array, axis: number): number {
   const low = flat[axis * 2] ?? Number.NaN;
@@ -284,12 +299,16 @@ export function App() {
    */
   const [sampleRuns, setSampleRuns] = useState(0);
   /** The sampled marginal, with the wait this machine actually paid for it. */
-  const [sampled, setSampled] = useState<{
-    sigma: Float32Array;
-    frozen: number;
-    samples: number;
-    seconds: number;
-  } | null>(null);
+  const [sampled, setSampled] = useState<SampledMap | null>(null);
+  /**
+   * Chains already run in this session, by the counts they describe.
+   *
+   * Once the reader has asked for the sampled bars, every later run of the
+   * pipeline includes a chain — and moving the exposure away and back is the
+   * same counts under the same content key. Keeping the map here means returning
+   * to an exposure redraws a picture instead of paying 12 s for it again.
+   */
+  const sampledCache = useRef(new Map<string, SampledMap>());
   // The scene document the whole page runs on. The Observatory edits the
   // detector pose; every stage downstream is content addressed, so a moved
   // detector rebuilds the operator and leaves the flux table alone.
@@ -467,27 +486,29 @@ export function App() {
         // does not fail the page — everything above is already drawn — so this
         // is caught and reported in place rather than thrown into the build's
         // error path.
-        let sample: {
-          sigma: Float32Array;
-          frozen: number;
-          samples: number;
-          seconds: number;
-        } | null = null;
+        let sample: SampledMap | null = null;
         if (sampleRuns > 0) {
-          const started = performance.now();
-          const posterior = await submit({
-            id: crypto.randomUUID(),
-            kind: 'POSTERIOR',
-            key: await contentKey('POSTERIOR', { countsKey, ...POSTERIOR_CHAIN }),
-            priority: 1,
-            payload: { countsKey, ...POSTERIOR_CHAIN },
-          });
-          sample = {
-            sigma: posterior.sigma as Float32Array,
-            frozen: posterior.frozen as number,
-            samples: posterior.samples as number,
-            seconds: (performance.now() - started) / 1000,
-          };
+          const kept = sampledCache.current.get(countsKey);
+          if (kept) {
+            sample = { ...kept, reused: true };
+          } else {
+            const started = performance.now();
+            const posterior = await submit({
+              id: crypto.randomUUID(),
+              kind: 'POSTERIOR',
+              key: await contentKey('POSTERIOR', { countsKey, ...POSTERIOR_CHAIN }),
+              priority: 1,
+              payload: { countsKey, ...POSTERIOR_CHAIN },
+            });
+            sample = {
+              sigma: posterior.sigma as Float32Array,
+              frozen: posterior.frozen as number,
+              samples: posterior.samples as number,
+              seconds: (performance.now() - started) / 1000,
+              reused: false,
+            };
+            sampledCache.current.set(countsKey, sample);
+          }
         }
 
         // A6 asks where a deficit of the reference density would fit best. The
@@ -755,8 +776,9 @@ export function App() {
                 data-seconds={sampled.seconds.toFixed(1)}
                 data-samples={sampled.samples}
                 data-frozen={sampled.frozen}
+                data-reused={sampled.reused ? 'true' : 'false'}
               >
-                {`The bars beside the density are that marginal: ${sampled.samples} draws per voxel from one chain, ${sampled.seconds.toFixed(1)} s on this machine${sampled.frozen > 0 ? `, and ${sampled.frozen} voxels that never moved, which are given no bar` : ''}. docs/calibration/posterior-l0.md records the row. `}
+                {`The bars beside the density are that marginal: ${sampled.samples} draws per voxel from one chain, ${sampled.seconds.toFixed(1)} s on this machine${sampled.reused ? ' — kept from earlier in this session, so these counts do not pay for a second chain' : ''}${sampled.frozen > 0 ? `, and ${sampled.frozen} voxels that never moved, which are given no bar` : ''}. docs/calibration/posterior-l0.md records the row. `}
               </span>
             ) : (
               <span>
