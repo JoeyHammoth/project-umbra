@@ -1250,6 +1250,36 @@ async function main() {
       );
     }
 
+    // A reload with the store warm is what the cache exists for, and it is the
+    // case the page used to pay in full: the first chain after a load rebuilt
+    // all ten tasks, because an operator, its λ and its counts are worker state
+    // rather than data. Those three are rebuilt now, at milliseconds each, so
+    // this load should be the service worker's shell plus seven cache hits. The
+    // budget separates that from a re-run of the chain — 7 s on this scene — and
+    // is deliberately loose because a shared runner is not a controlled machine.
+    const reloadStarted = performance.now();
+    await client.send('Page.reload', { ignoreCache: false });
+    let reloaded = '';
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      await sleep(100);
+      const reply = await client.send('Runtime.evaluate', { expression, returnByValue: true });
+      reloaded = reply.result?.result?.value ?? '';
+      if (String(reloaded).startsWith('Assembled')) break;
+    }
+    const reloadMs = performance.now() - reloadStarted;
+    if (!String(reloaded).startsWith('Assembled')) {
+      throw new Error(
+        `a warm reload never assembled (last status: ${JSON.stringify(reloaded)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (!(reloadMs < 6000)) {
+      throw new Error(
+        `a warm reload assembled in ${String(Math.round(reloadMs))} ms; the first chain ` +
+          'should rebuild only the operator, λ and the counts and answer the rest from IndexedDB',
+      );
+    }
+
     // A return to an exposure already on screen must be answered from the store.
     // The pipeline is ten worker tasks including a 400-step chain and two hundred
     // toys, so a return that falls back to the worker costs several times what a
@@ -1698,7 +1728,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

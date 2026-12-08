@@ -71,6 +71,15 @@ upstream change to a file this repository has not edited since it was imported.
 Clearing them is a reason to revisit that contract, not a reason to patch the lab
 in place.
 
+Forking the lab into a second, maintained tree was considered and declined. The
+fork would not buy a clean alert list: nothing here builds or tests the lab, so a
+regenerated lock would have no job to notice it going stale, and the next
+advisory would reopen the same question. Its cost is a second 44-file, 1.9 MB
+copy of reference material that `source/ctlab` already is, plus the provenance
+question of which copy the docs cite. If the lab is ever rebuilt as a working
+oracle, that is a new tree with tests and a job of its own — not a pin bump on a
+preserved file.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and PR:
