@@ -62,6 +62,15 @@ source/          Design spec (unmodified) and the original CT lab
 ray-integral picture comes from; it is preserved as-is and is what the Python
 oracle parity tests compare against. Do not import it into the build.
 
+The lab keeps its own `Pipfile` and `Pipfile.lock` (Python 3.8, 2020-era
+packages). Dependabot scans that lock because it is in the repository, and the
+advisories it reports there are dismissed as tolerable risk rather than patched:
+the tree is preserved as-is, nothing in this project builds or imports it, so no
+advisory in it is reachable from the shipped app — and moving the pin would be an
+upstream change to a file this repository has not edited since it was imported.
+Clearing them is a reason to revisit that contract, not a reason to patch the lab
+in place.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every push and PR:
