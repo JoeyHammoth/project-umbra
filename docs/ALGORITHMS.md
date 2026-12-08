@@ -344,10 +344,29 @@ period plus its 200 ms settle** — not the page — leaving **1.5 s of page tim
 **0.2 s of worker time, 1.1 s inside ten IndexedDB reads** (about 0.1 s each;
 the largest, a 0.54 MiB result, at 0.25 s) **and 0.3 s of React commit and canvas
 paint**. The next return was **2.0 s** (page 1.2 s: 0.9 s reads, 0.2 s commit).
-The hit path is therefore the serialised structured-clone reads rather than the
+The hit path was therefore the serialised structured-clone reads rather than the
 renderer: one asynchronous request per result, ten times, each copying a typed
-array through the clone algorithm. Reading the key set in one request is the
-lever, and it is not taken here.
+array through the clone algorithm.
+
+**The store is now read whole, once.** Ten sequential `get` requests cost about
+**0.1 s each** — even the 0.05 s `BUILD_SYSTEM` record — so the price was the
+transaction and the scheduling rather than the copy, and no scene change would
+have paid less. `IdbCache` reads the payload store with one `getAll` and one
+`getAllKeys` in a single transaction the first time a chain asks for anything,
+keeps the records keyed in memory, and adds later writes to that map as they
+commit; a return then asks a `Map`. Measured on the same probe and this machine,
+a fully-hit return is **0.2–0.3 s of page time** (wall 0.9–1.0 s, of which
+0.7–0.8 s is the probe's own settle), with one `getAll` of 14 records in the
+whole run and **no per-key request at all**: five times faster than the 1.5 s it
+replaced, and as fast as the four canvases it commits take to paint. Eviction
+deletes from the map as well as from the store, so the memory the byte budget
+bounds does not grow with the session.
+
+The browser check now gates the path. It moves the exposure 600 s away and back
+and requires the return in under 6 s. That is not a frame budget — a shared
+runner is not a controlled machine — it separates a hit from a re-run of the
+ten-task pipeline, which on this scene differ by a factor of five or more; the
+run that shipped this returned in **0.4 s**.
 
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
