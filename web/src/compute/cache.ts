@@ -34,6 +34,15 @@
  * megabytes of typed array — after every write, on the thread that is trying to
  * paint the result the reader is waiting for. The two stores are written in one
  * transaction, so they cannot disagree about what is cached.
+ *
+ * # Reads
+ *
+ * A hit is answered from memory once this instance has read the store, and the
+ * store is read whole: one `getAll` in one transaction returns every record a
+ * chain could ask for. Asking per key instead costs a transaction, a request and
+ * a trip through the structured-clone algorithm for every stage — ten of them
+ * for one exposure round trip — while the store is bounded by `maxBytes`, so
+ * reading all of it reads a budget rather than a history.
  */
 
 import type { CacheStore, CachedResult } from './bus.ts';
@@ -119,6 +128,15 @@ export class IdbCache implements CacheStore {
   private readonly maxEntries: number;
   private readonly maxBytes: number;
   private database: Promise<IDBDatabase> | null = null;
+  /**
+   * What this instance has read from the store, keyed as the store is.
+   *
+   * `null` until the first read, which fetches every record at once. Writes
+   * made after that are added here as they are committed, so a key the page has
+   * already written is answered from the object it wrote rather than from a
+   * clone of it, and an evicted key leaves both the store and the map.
+   */
+  private mirror: Map<string, CachedResult> | null = null;
   /** Monotonic write clock, so two writes in the same millisecond still order. */
   private clock = 0;
 
@@ -137,10 +155,7 @@ export class IdbCache implements CacheStore {
 
   async get(key: string): Promise<CachedResult | undefined> {
     try {
-      const stored = (await this.request('readonly', (results) => results.get(key))) as
-        | CachedResult
-        | undefined;
-      return stored;
+      return (await this.load()).get(key);
     } catch {
       return undefined;
     }
@@ -161,6 +176,9 @@ export class IdbCache implements CacheStore {
         return;
       }
     }
+    // A write the map already holds needs no read back: this is the object the
+    // caller just handed over.
+    this.mirror?.set(key, result);
     try {
       await this.evict();
     } catch {
@@ -173,6 +191,8 @@ export class IdbCache implements CacheStore {
   async close(): Promise<void> {
     const open = this.database;
     this.database = null;
+    // A closed cache has read nothing; a later call reopens it and refills.
+    this.mirror = null;
     if (open) {
       (await open.catch(() => null))?.close();
     }
@@ -191,6 +211,7 @@ export class IdbCache implements CacheStore {
   }
 
   private clear(): Promise<void> {
+    this.mirror = null;
     return this.commit((results, index) => {
       results.clear();
       index.clear();
@@ -227,6 +248,7 @@ export class IdbCache implements CacheStore {
 
   private deleteMany(keys: string[]): Promise<void> {
     if (keys.length === 0) return Promise.resolve();
+    for (const key of keys) this.mirror?.delete(key);
     return this.commit((results, index) => {
       for (const key of keys) {
         results.delete(key);
@@ -258,6 +280,52 @@ export class IdbCache implements CacheStore {
         reject(new Error('indexedDB open blocked by another connection'));
     });
     return this.database;
+  }
+
+  /** The whole store, read once. */
+  private load(): Promise<Map<string, CachedResult>> {
+    return this.mirror === null ? this.readAll() : Promise.resolve(this.mirror);
+  }
+
+  /**
+   * Reads every record in one transaction.
+   *
+   * `getAll` and `getAllKeys` answer in ascending key order, so the two arrays
+   * line up index for index. The payload store holds at most `maxBytes`, which
+   * is why reading all of it is affordable and why the ten reads of a fully
+   * cached round trip were worth replacing with this one.
+   */
+  private async readAll(): Promise<Map<string, CachedResult>> {
+    const db = await this.open();
+    const mirror = await new Promise<Map<string, CachedResult>>((resolve, reject) => {
+      let keys: IDBRequest<IDBValidKey[]>;
+      let results: IDBRequest<CachedResult[]>;
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([RESULTS, META], 'readonly');
+        const store = tx.objectStore(RESULTS);
+        keys = store.getAllKeys();
+        results = store.getAll();
+      } catch (error) {
+        this.database = null;
+        reject(error);
+        return;
+      }
+      tx.onabort = () => reject(tx.error ?? new Error('indexedDB transaction aborted'));
+      tx.oncomplete = () => {
+        if (keys.result.length !== results.result.length) {
+          // A store that disagrees with itself is not something to answer from:
+          // a half-built map would turn a cache hit into a silent miss.
+          reject(new Error('indexedDB returned keys and records of different lengths'));
+          return;
+        }
+        const found = new Map<string, CachedResult>();
+        keys.result.forEach((key, index) => found.set(String(key), results.result[index]!));
+        resolve(found);
+      };
+    });
+    this.mirror = mirror;
+    return mirror;
   }
 
   /** Runs one request in its own transaction and resolves with its result. */

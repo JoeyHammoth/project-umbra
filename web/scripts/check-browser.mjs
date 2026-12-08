@@ -1250,6 +1250,56 @@ async function main() {
       );
     }
 
+    // A return to an exposure already on screen must be answered from the store.
+    // The pipeline is ten worker tasks including a 400-step chain and two hundred
+    // toys, so a return that falls back to the worker costs several times what a
+    // hit does; the whole point of the cache is that moving the slider away and
+    // back is cheap. The budget is not a frame time — a shared runner is not a
+    // controlled machine — it separates "answered from the store" from "re-ran
+    // the pipeline", which on this scene differ by a factor of five or more.
+    const returned = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const input = document.querySelector('.exposure input[type="range"]');
+        const status = document.querySelector('[data-testid="build-status"]');
+        if (!input || !status) return { found: false, stage: 'no slider' };
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        // The status line only changes when a chain commits, so it is the end
+        // marker for both moves: a cached chain posts no worker message and a
+        // reply would not be observable from here anyway.
+        const settle = async (seconds) => {
+          const before = status.textContent;
+          setter.call(input, String(seconds));
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          for (let attempt = 0; attempt < 400; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            if (status.textContent !== before) return true;
+          }
+          return false;
+        };
+        const from = Number(input.value);
+        const away = from + 600 <= Number(input.max) ? from + 600 : from - 600;
+        if (!(await settle(away))) return { found: false, stage: 'away' };
+        const started = performance.now();
+        if (!(await settle(from))) return { found: false, stage: 'return' };
+        return { found: true, ms: performance.now() - started, from, away };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const retraced = returned.result?.result?.value;
+    if (!retraced?.found) {
+      throw new Error(
+        `moving the exposure away and back never settled (${String(retraced?.stage ?? 'no result')})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (!(retraced.ms > 0 && retraced.ms < 6000)) {
+      throw new Error(
+        `returning to ${String(retraced.from)} s took ${String(Math.round(retraced.ms))} ms; ` +
+          'a cached return is about 1.5 s and a re-run of the pipeline is several times that',
+      );
+    }
+
     // A keyboard path is the last thing a pointer-driven check can see: every
     // control above was reached with a synthesised mouse event or a DOM call, so
     // a page that no tab key ever reaches would still pass all of them. Focus
@@ -1648,7 +1698,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

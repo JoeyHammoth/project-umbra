@@ -179,6 +179,96 @@ test('the default byte budget trims a scene far larger than the one measured', a
   await cache.close();
 });
 
+test('the ten hits of a chain are one request, not ten', async () => {
+  // A fully-hit return used to spend 0.9-1.2 s of its 1.4 s in ten `get`
+  // requests, one per stage. Every record a chain can ask for is in the payload
+  // store, and the store is bounded by the byte budget, so one `getAll` reads
+  // the lot; a per-key read after that is the regression this pins.
+  const db = name();
+  const writer = new IdbCache(db);
+  for (let index = 0; index < 10; index += 1) {
+    await writer.set(`stage-${index}`, { ok: true, result: { index } });
+  }
+  await writer.close();
+
+  const proto = IDBObjectStore.prototype as unknown as {
+    get: (...args: unknown[]) => IDBRequest;
+    getAll: (...args: unknown[]) => IDBRequest;
+  };
+  const { get, getAll } = proto;
+  const calls: string[] = [];
+  proto.get = function (...args: unknown[]) {
+    calls.push('get');
+    return get.apply(this, args);
+  };
+  proto.getAll = function (...args: unknown[]) {
+    calls.push('getAll');
+    return getAll.apply(this, args);
+  };
+  try {
+    // A new instance has read nothing, which is the state the page is in when
+    // it asks for the first exposure it did not just compute.
+    const reader = new IdbCache(db);
+    for (let index = 0; index < 10; index += 1) {
+      assert.ok(await reader.get(`stage-${index}`), `stage ${index} was not read`);
+    }
+    await reader.close();
+  } finally {
+    proto.get = get;
+    proto.getAll = getAll;
+  }
+
+  assert.deepEqual(
+    calls.filter((call) => call === 'get'),
+    [],
+    'a hit must not cost a per-key request',
+  );
+  assert.equal(
+    calls.filter((call) => call === 'getAll').length,
+    1,
+    'the whole store is read once, however many keys the chain asks for',
+  );
+});
+
+test('a write after the store was read is answered from memory', async () => {
+  // The mirror only covers what was in the store when it was read, so a later
+  // write has to join it; otherwise a key this instance just committed would
+  // read as a miss and re-run the task that produced it.
+  const cache = new IdbCache(name());
+  await cache.set('before', { ok: true, result: { from: 'before' } });
+  assert.ok(await cache.get('before'), 'the first read fills the mirror');
+
+  const proto = IDBObjectStore.prototype as unknown as { get: (...args: unknown[]) => IDBRequest };
+  const original = proto.get;
+  let reads = 0;
+  proto.get = function (...args: unknown[]) {
+    reads += 1;
+    return original.apply(this, args);
+  };
+  try {
+    await cache.set('after', { ok: true, result: { from: 'after' } });
+    assert.deepEqual((await cache.get('after'))?.result, { from: 'after' });
+  } finally {
+    proto.get = original;
+  }
+  assert.equal(reads, 0, 'a write the map holds needs no read back');
+  await cache.close();
+});
+
+test('an evicted entry is gone from memory as well as from the store', async () => {
+  // Otherwise the map would keep answering for a record the budget dropped, and
+  // the memory the budget exists to bound would grow with the session.
+  const cache = new IdbCache(name(), undefined, { maxEntries: 2 });
+  await cache.set('a', { ok: true, result: { from: 'a' } });
+  await cache.set('b', { ok: true, result: { from: 'b' } });
+  assert.ok(await cache.get('a'), 'reading fills the mirror with a and b');
+  await cache.set('c', { ok: true, result: { from: 'c' } });
+
+  assert.equal(await cache.get('a'), undefined, 'the evicted entry left the map too');
+  assert.ok(await cache.get('c'));
+  await cache.close();
+});
+
 test('a budget too small to hold anything empties the store instead of failing', async () => {
   const cache = new IdbCache(name(), undefined, { maxEntries: 4, maxBytes: 0 });
   await cache.set('k', { ok: true, result: { lambda: new Float32Array(4) } });
