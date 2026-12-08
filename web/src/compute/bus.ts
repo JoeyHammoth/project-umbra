@@ -136,7 +136,8 @@ export interface SubmitOptions {
    * that state; a page that answers the chain from IndexedDB therefore starts a
    * worker that has data but no operator, counts or fit, and the first
    * stateful task fails with `unknown_fit` or `unknown_counts`. The first chain
-   * after a load rebuilds that state; slider moves then use the cache as usual.
+   * after a load therefore rebuilds `BUILD_SYSTEM`, `EXPECTED` and `SIMULATE` —
+   * milliseconds — and lets every expensive stage behind them hit the store.
    */
   fresh?: boolean;
 }
@@ -248,14 +249,25 @@ function canonicalBytes(value: unknown): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * The content key of a task: SHA-256 over the canonical bytes of `kind` and
- * `payload`, as lowercase hex.
+ * The build these keys belong to.
+ *
+ * A content key hashes the inputs, and the shipped code is one of them: a solver
+ * change does not alter a `RECON` payload, so without this a page that reloads
+ * after a deploy would be answered from the previous build's fit — the stale hit
+ * ADR 0003 calls worse than a miss. `vite.config.ts` injects the commit; a
+ * `node --test` run has no build, so the keys are salted with a fixed word.
+ */
+const CACHE_BUILD = typeof __CACHE_BUILD__ === 'string' ? __CACHE_BUILD__ : 'test';
+
+/**
+ * The content key of a task: SHA-256 over the canonical bytes of `kind`, its
+ * `payload` and the build, as lowercase hex.
  *
  * Asynchronous because `crypto.subtle` is, and using it rather than a
  * hand-rolled hash means two machines agree on the key of the same scene.
  */
 export async function contentKey(kind: TaskKind, payload: unknown): Promise<string> {
-  const bytes = canonicalBytes({ kind, payload });
+  const bytes = canonicalBytes({ kind, payload, build: CACHE_BUILD });
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, '0'))

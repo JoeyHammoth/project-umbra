@@ -368,6 +368,39 @@ runner is not a controlled machine — it separates a hit from a re-run of the
 ten-task pipeline, which on this scene differ by a factor of five or more; the
 run that shipped this returned in **0.4 s**.
 
+**A reload became the same hit.** The store has always survived a reload, but
+the first chain after one recomputed all ten tasks: an operator, its λ and the
+counts are worker state, and a cached result is only data. The page now rebuilds
+exactly those three — `BUILD_SYSTEM`, `EXPECTED`, `SIMULATE` — and answers the
+seven expensive stages from the store. A warm reload of the built page
+assembles in **1.0 s**, with only those three reaching a worker, against
+**15.1 s** for the same page with an empty store; the browser check reloads the
+page the offline step left behind and fails above 6 s.
+
+**A build is an input too.** A deploy that changes a solver leaves every
+payload identical, so without a version in the key a reload after one would be
+answered with the previous build's fit — the stale hit ADR 0003 calls worse
+than a miss. `vite.config.ts` injects the commit as `__CACHE_BUILD__`
+(`GITHUB_SHA`, else `git rev-parse`), every content key hashes it, and a new
+build therefore starts from an empty cache. The cost of being wrong is one
+chain; the cost of the alternative is a page publishing a number its shipped
+code did not compute.
+
+**Where a cold chain goes, and why the σ map is all of it.** Two runs of the
+same probe put a cold 4 200 s chain at **14.5–15.5 s of page time**:
+`UNCERTAINTY` **4.1–6.3 s**, `POSTERIOR` **8.2–8.8 s** — the sampled map had been
+asked for on the counts before — and every other stage together **0.6–0.8 s**
+(`MCMC` 0.42, `LEE_CALIB` 0.12–0.16, `SPRT` 0.03–0.05,
+`BUILD_SYSTEM`/`EXPECTED`/`RECON` at most 0.03 each; `EVENT_MC` is keyed by
+scene and seed, so it was a hit). Without the sampled map the chain is
+**4.7–7.1 s**, of which the σ map is **87–89%**: one conjugate-gradient solve
+per voxel for the diagonal of a 1024 × 1024 precision, Jacobi-preconditioned and
+capped at 400 iterations. The lever is that kernel — a deflation of the level
+prior, or a stronger preconditioner than the Jacobi diagonal — and not
+scheduling: every other stage is already at or below a tenth of a second, and
+the tasks after `RECON` cannot be spread across workers while the operator, λ
+and counts a cached key depends on live in only one of them.
+
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
 stall — garbage collection or the software rasteriser — rather than a property

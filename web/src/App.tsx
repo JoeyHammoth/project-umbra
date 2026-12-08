@@ -349,8 +349,8 @@ export function App() {
   // the cache and leave its worker without the state its next task needs.
   const chain = useRef<Promise<void>>(Promise.resolve());
   // The first chain after a load rebuilds the workers' state. A cached result
-  // is data, not an operator, counts or fit: answering the whole chain from
-  // IndexedDB leaves the worker that runs the next task without any of them.
+  // is data, not an operator, λ or counts: those live in the worker that built
+  // them, so the first chain recomputes them and only them. See `prime` below.
   const rebuilding = useRef(true);
 
   /**
@@ -407,12 +407,24 @@ export function App() {
         const { bus, cache: kind } = await compute();
         if (!live) return;
         setCache(kind);
-        const submit = <K extends TaskKind>(task: TaskRequest<K>) =>
+        /**
+         * The first chain after a load primes the worker, not the whole chain.
+         *
+         * An operator, its λ and its counts are worker state, not data: a cached
+         * `BUILD_SYSTEM` hands back a key whose operator no worker holds, and the
+         * next stateful task fails with `unknown_system` or `unknown_counts`.
+         * Those three cost milliseconds, so a revisit runs them again and every
+         * stage behind them — the reconstruction, the σ map, the chain, the toys
+         * — is answered from IndexedDB. Rebuilding all ten is what made a revisit
+         * pay the whole 15 s chain.
+         */
+        const prime = <K extends TaskKind>(task: TaskRequest<K>) =>
           bus.submit(task, rebuilding.current ? { fresh: true } : {});
+        const submit = <K extends TaskKind>(task: TaskRequest<K>) => bus.submit(task);
         const rebuild = rebuilding.current;
 
         const buildPayload = { sceneJson: scene };
-        const build = await submit({
+        const build = await prime({
           id: crypto.randomUUID(),
           kind: 'BUILD_SYSTEM',
           // The key is the hash of what the task reads, so an identical scene
@@ -425,7 +437,7 @@ export function App() {
         // No density: the core evaluates the scene it just built.
         const expectedPayload = { systemKey: build.systemKey };
         const expectedKey = await contentKey('EXPECTED', expectedPayload);
-        const expected = await submit({
+        const expected = await prime({
           id: crypto.randomUUID(),
           kind: 'EXPECTED',
           key: expectedKey,
@@ -435,7 +447,7 @@ export function App() {
 
         const simulatePayload = { expectedKey, seed: '7', exposureSeconds: exposure };
         const countsKey = await contentKey('SIMULATE', simulatePayload);
-        const counts = await submit({
+        const counts = await prime({
           id: crypto.randomUUID(),
           kind: 'SIMULATE',
           key: countsKey,
