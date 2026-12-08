@@ -160,6 +160,25 @@ test('evicting a result drops its metadata, so the store cannot drift', async ()
   assert.equal(counts.meta, 2, 'one metadata record per cached result, no more');
 });
 
+test('the default byte budget trims a scene far larger than the one measured', async () => {
+  // The shipped scene's two exposures are 19 results and 0.7 MiB, so the entry
+  // count is what binds on a normal visit. The byte cap is the guard for a
+  // scene that is not normal: twenty-four 400 KiB results are 9.4 MiB against
+  // a default of 8 MiB, so the cap — not the entry count — has to drop the
+  // oldest writes. A cap the page never approaches tests nothing.
+  const cache = new IdbCache(name());
+  for (let index = 0; index < 24; index += 1) {
+    await cache.set(`big-${index}`, {
+      ok: true,
+      result: { field: new Float32Array(100 * 1024) },
+    });
+  }
+
+  assert.equal(await cache.get('big-0'), undefined, 'the byte cap, not the count, evicted');
+  assert.ok(await cache.get('big-23'), 'the newest result is kept');
+  await cache.close();
+});
+
 test('a budget too small to hold anything empties the store instead of failing', async () => {
   const cache = new IdbCache(name(), undefined, { maxEntries: 4, maxBytes: 0 });
   await cache.set('k', { ok: true, result: { lambda: new Float32Array(4) } });

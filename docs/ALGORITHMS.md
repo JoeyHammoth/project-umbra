@@ -304,6 +304,15 @@ re-measured one, and the caption says when it was reused; the browser check
 changes the toy count after sampling and requires the map to come back marked as
 reused rather than re-run.
 
+**The byte cap, and the one budget no scene approached.** The measured
+two-exposure set is 19 results and **0.7 MiB**, the largest a 0.54 MiB result,
+against a 64 MiB cap — a cap that could only ever fire on a bug rather than on a
+scene this page can build, and so a guard that had never been tested by anything.
+It is now **8 MiB**: still 340 KiB per entry at 24 entries, about nine times the
+measured average, while a scene four times this one's voxel count would fit. A
+test writes 24 × 400 KiB results so the *cap*, not the entry count, has to
+evict, which is what keeps the guard from drifting back to decorative.
+
 **Where a return trip went, and why it is now a cache hit.** A probe that
 timestamps every worker post and every IndexedDB call (the built page, this
 machine) split a 4 200 → 3 600 return of **8.1 s** into **5.9 s of worker time**,
@@ -327,6 +336,24 @@ array on the thread that is painting. At the old 16-entry budget that cut the
 scans of the 8.1 s return from **990 ms to 362 ms** across ten writes, and those
 of the first 4 200 s move from **595 ms to 161 ms**; with the wider budget a
 two-exposure visit has nothing to trim, so what remains is the clones.
+
+**Where the remaining 2.3 s is.** The same probe now also separates its own
+settle period from the page's work and sums the ten cache reads. A fully-hit
+return costs **2.3 s on the wall**, of which **0.8 s is the probe's 500 ms quiet
+period plus its 200 ms settle** — not the page — leaving **1.5 s of page time**:
+**0.2 s of worker time, 1.1 s inside ten IndexedDB reads** (about 0.1 s each;
+the largest, a 0.54 MiB result, at 0.25 s) **and 0.3 s of React commit and canvas
+paint**. The next return was **2.0 s** (page 1.2 s: 0.9 s reads, 0.2 s commit).
+The hit path is therefore the serialised structured-clone reads rather than the
+renderer: one asynchronous request per result, ten times, each copying a typed
+array through the clone algorithm. Reading the key set in one request is the
+lever, and it is not taken here.
+
+One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
+the other returns read the same record in 0.19–0.25 s. That is a main-thread
+stall — garbage collection or the software rasteriser — rather than a property
+of the entry, and it is why the phase totals above are quoted as a range rather
+than to 0.1 s.
 
 **Verdict on the refit bootstrap: it stays, as the recorded negative result.** The
 question this issue kept open was whether the estimator should be deleted once
