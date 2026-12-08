@@ -61,12 +61,22 @@ export interface CacheBudget {
    * leaves room for a third partial one.
    */
   maxEntries?: number;
-  /** Estimated payload bytes kept at most. Defaults to 64 MiB. */
+  /**
+   * Estimated payload bytes kept at most. Defaults to 8 MiB.
+   *
+   * The shipped scene's two exposures are 19 results and **0.7 MiB**, its
+   * largest record 0.54 MiB, so on a normal visit `maxEntries` is what binds
+   * and this is the guard in front of a scene that is not normal: at 24
+   * entries it still allows 340 KiB per result, about nine times the measured
+   * average. It was 64 MiB, which no scene this page can build
+   * approached — the size cap never fired, so a bug that cached one huge
+   * buffer would have been the first thing to test it.
+   */
   maxBytes?: number;
 }
 
 const DEFAULT_MAX_ENTRIES = 24;
-const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 
 /** What eviction needs to know about an entry, without reading its payload. */
 interface Meta {
