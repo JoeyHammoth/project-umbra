@@ -448,6 +448,24 @@ committed state replaces all of it. The two times above are the cold-load probe'
 reading `Assembled`); no browser-check budget pins them yet, because both depend
 on how long the chain itself takes.
 
+**Boot is a tenth of the first visit, and the payload is already gated.** The
+cold load was then split into what happens before any compute and what is
+compute. Same run as the row above: the document is done at **79 ms**, the
+landing route's entry chunk at **255 ms** (88 kB transferred, 279 kB raw), the
+first task is posted to a worker at **902 ms**, and its reply — `BUILD_SYSTEM` —
+lands at **1 286 ms**, **384 ms** of which is inside the worker. Nine resources,
+91 kB transferred. So the whole of boot is **1.3 s of a 12.3 s visit**: the chain
+is the other 11 s, and the module is not where a first visit's time goes. The
+647 ms between the chunk and the first post is the worker pool, the IndexedDB
+open and React's first effect — the part neither payload budget (§1.5's landing
+JS ≤ 250 KiB, §7.7's wasm ≤ 700 KiB gzip, both gated by `check:budget`) nor the
+browser check's pinned values can see. The wasm module's own fetch is not on the
+page's resource timeline at all, because `wasm-bindgen` loads it inside the
+worker, so its share is inside that 384 ms together with the instantiation and
+the operator build; splitting those would need timing inside the worker's own
+script. The chain's total moves with the machine (15.1 s on an earlier run of the
+same build); the 1.3 s of boot is the part that did not.
+
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
 stall — garbage collection or the software rasteriser — rather than a property
