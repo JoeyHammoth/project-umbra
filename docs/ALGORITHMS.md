@@ -433,6 +433,21 @@ scheduling: every other stage is already at or below a tenth of a second, and
 the tasks after `RECON` cannot be spread across workers while the operator, λ
 and counts a cached key depends on live in only one of them.
 
+**The page does not wait for the chain to draw.** The committed state is one
+consistent universe — density, scan, bars, ellipse, toys — and it can only exist
+after the last stage, so the density used to arrive with everything else. It does
+not have to: `RECON` is the fourth of ten stages, and on a cold load the field is
+finished while the σ solve, the scan and the sampler still run. Measured on the
+same probe: **density painted at 2.2 s, chain assembled at 12.3 s**. Only the
+field crosses over — the scan, the bars and the ellipse in the committed state
+describe the *previous* reconstruction, and drawing them beside a new one would
+pair a picture with a measurement of other data — so the preview carries the
+field and its grid, the caption says the rest is still running, and the
+committed state replaces all of it. The two times above are the cold-load probe's
+(`Page.navigate` to the canvas' first `width` attribute, and to the status line
+reading `Assembled`); no browser-check budget pins them yet, because both depend
+on how long the chain itself takes.
+
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
 stall — garbage collection or the software rasteriser — rather than a property

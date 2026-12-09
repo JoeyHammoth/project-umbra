@@ -133,6 +133,31 @@ function formatExposure(seconds: number): string {
   return `${(seconds / 3600).toFixed(1)} h`;
 }
 
+/**
+ * The reconstruction, as soon as `RECON` returns.
+ *
+ * The committed state is one consistent universe — density, scan, bars, chain —
+ * and only exists after the last stage. The density itself is finished much
+ * earlier: on a cold load `RECON` lands around a fifth of the way into the
+ * chain, and the σ solve, the scan, the ellipse posterior, the toys and the
+ * event sample are what follow. This carries that field from `RECON` to the
+ * commit, so the thing the page is about is drawn while the rest runs. Nothing
+ * else is taken with it: the scan, the bars and the ellipse in `shown` describe
+ * the previous field, and drawing them beside a new one would pair a picture
+ * with a measurement of different data.
+ */
+type DensityPreview = {
+  density: Float32Array;
+  /** Voxels per row; the height follows from the field's length. */
+  width: number;
+  /** Voxels in total, for the caption. */
+  cols: number;
+  /** Steps the solver took on this field. */
+  steps: number;
+  /** Exposure the counts were drawn at, in seconds. */
+  exposure: number;
+};
+
 type BuildState =
   | { status: 'running' }
   | {
@@ -283,6 +308,11 @@ export function App() {
     ? Math.min(MAX_EXPOSURE, Math.max(MIN_EXPOSURE, shared.exposure))
     : DEFAULT_EXPOSURE;
   const [state, setState] = useState<BuildState>({ status: 'running' });
+  // The newest field to draw, and whether a chain is still running. The pair is
+  // what lets the density paint before the page can describe the run it belongs
+  // to; see `DensityPreview`.
+  const [preview, setPreview] = useState<DensityPreview | null>(null);
+  const [busy, setBusy] = useState(true);
   const [cache, setCache] = useState<CacheKind | null>(null);
   const [requested, setRequested] = useState(opening);
   const [exposure, setExposure] = useState(opening);
@@ -407,6 +437,7 @@ export function App() {
         const { bus, cache: kind } = await compute();
         if (!live) return;
         setCache(kind);
+        setBusy(true);
         /**
          * The first chain after a load primes the worker, not the whole chain.
          *
@@ -470,6 +501,17 @@ export function App() {
           priority: 0,
           payload: reconPayload,
         });
+        // The picture is ready; everything below it is a measurement *about*
+        // this field rather than part of it.
+        if (live) {
+          setPreview({
+            density: recon.density as Float32Array,
+            width: build.grid[0],
+            cols: build.cols,
+            steps: recon.iterations,
+            exposure,
+          });
+        }
 
         // The error bars are a task of their own: one CG solve per voxel, and
         // the fit they describe is already in the worker under this key.
@@ -616,6 +658,7 @@ export function App() {
 
         if (live) {
           if (rebuild) rebuilding.current = false;
+          setBusy(false);
           setSampled(sample);
           setState({
             status: 'ok',
@@ -689,6 +732,7 @@ export function App() {
         }
       } catch (error) {
         if (!live) return;
+        setBusy(false);
         setState({
           status: 'failed',
           code: error instanceof TaskFailure ? error.code : 'bus',
@@ -706,6 +750,15 @@ export function App() {
   }, [exposure, leeToys, scene, bootstrapReplicates, sampleRuns]);
 
   const shown = state.status === 'ok' ? state : null;
+  // While a chain is in flight the preview is the newest field there is, and
+  // anything measured from the previous one is withheld rather than drawn beside
+  // it. Once the chain commits, `shown` is the newer and the preview stops
+  // mattering — it is never cleared, so a run that failed after `RECON` leaves
+  // the density on screen with the error under it.
+  const painted = busy ? preview : null;
+  const density = painted?.density ?? shown?.density ?? null;
+  const voxelWidth = painted?.width ?? shown?.grid ?? 1;
+  const sigma = painted ? null : (sampled?.sigma ?? shown?.sigma ?? null);
   // The rate the page quotes is a measurement, so it carries the interval that
   // measurement has: 161 of 200 is 0.805, but only to about ±0.055.
   const interval = shown
@@ -729,15 +782,15 @@ export function App() {
       <section aria-labelledby="reconstruction">
         <h2 id="reconstruction">Reconstruction</h2>
         <DensityView
-          density={shown?.density ?? null}
-          z={shown?.z ?? null}
-          sigma={sampled?.sigma ?? shown?.sigma ?? null}
-          sigmaUnconstrained={shown?.sigmaUnconstrained ?? 0}
-          sigmaConverged={shown?.sigmaConverged ?? true}
+          density={density}
+          z={painted ? null : (shown?.z ?? null)}
+          sigma={sigma}
+          sigmaUnconstrained={painted ? 0 : (shown?.sigmaUnconstrained ?? 0)}
+          sigmaConverged={painted ? true : (shown?.sigmaConverged ?? true)}
           gridOrigin={grid.origin_m}
           gridH={grid.h_m}
           voidEllipse={
-            shown?.mcmc.converged
+            !painted && shown?.mcmc.converged
               ? {
                   x: midpoint(shown.mcmc.centre, 0),
                   y: midpoint(shown.mcmc.centre, 1),
@@ -746,18 +799,22 @@ export function App() {
                 }
               : null
           }
-          width={shown?.grid ?? 1}
+          width={voxelWidth}
           summary={
-            shown
-              ? `Reconstructed density on a ${shown.grid} × ${shown.cols / shown.grid} voxel grid, A2 after ${shown.steps} steps at ${formatExposure(exposure)}.`
-              : 'Waiting for the reconstruction…'
+            painted
+              ? `Reconstructed density on a ${painted.width} × ${painted.cols / painted.width} voxel grid, A2 after ${painted.steps} steps at ${formatExposure(painted.exposure)}. The scan, the error bars and the posterior are still running.`
+              : shown
+                ? `Reconstructed density on a ${shown.grid} × ${shown.cols / shown.grid} voxel grid, A2 after ${shown.steps} steps at ${formatExposure(exposure)}.`
+                : 'Waiting for the reconstruction…'
           }
           scanSummary={
-            shown
-              ? `A6 score scan of the same data, Z peak ${shown.peakZ.toFixed(2)} at voxel ${shown.peakVoxel}. The panel is fixed at 0–5σ, so brightness is comparable across exposures; the default scene's own data is H0, and this null is the honest result.`
-              : 'Waiting for the scan…'
+            painted
+              ? 'Waiting for the scan of this reconstruction…'
+              : shown
+                ? `A6 score scan of the same data, Z peak ${shown.peakZ.toFixed(2)} at voxel ${shown.peakVoxel}. The panel is fixed at 0–5σ, so brightness is comparable across exposures; the default scene's own data is H0, and this null is the honest result.`
+                : 'Waiting for the scan…'
           }
-          globalP={shown?.lee.curve ?? null}
+          globalP={painted ? null : (shown?.lee.curve ?? null)}
           leePeakZ={shown?.lee.peakZ ?? 0}
           leeToys={shown?.lee.toys ?? 0}
           leeMeanEuler={shown?.lee.meanEulerAtU0 ?? 0}
