@@ -338,7 +338,7 @@ impl<'sys, 'pri> Precision<'sys, 'pri> {
         }
         if self.level_weight > 0.0 {
             // Rank one: the curvature of `w · (1ᵀx)` in every coordinate.
-            let level = self.level_weight * x.iter().sum::<f64>();
+            let level = self.level_weight * sum(x);
             for value in y.iter_mut() {
                 *value += level;
             }
@@ -474,8 +474,44 @@ fn column_variance(
     Some((variance, iterations, residual_norm))
 }
 
+/// `leftᵀ right`, from four independent accumulators.
+///
+/// A single serial sum is latency-bound: each add waits on the previous one, so
+/// the vector units idle and a 1024-entry dot costs a thousand dependent adds.
+/// Four lanes let the compiler issue independent multiply-adds, which is what
+/// makes this loop faster than the scalar code it replaces. The result differs
+/// from a serial sum in the last bits — that is a rounding order, not a
+/// different answer, and the dense-inverse test bounds it at 10⁻⁴.
 fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter().zip(right).map(|(a, b)| a * b).sum()
+    let (left_chunks, left_rest) = left.as_chunks::<4>();
+    let (right_chunks, right_rest) = right.as_chunks::<4>();
+    let mut accumulators = [0.0f64; 4];
+    for (a, b) in left_chunks.iter().zip(right_chunks) {
+        for lane in 0..4 {
+            accumulators[lane] += a[lane] * b[lane];
+        }
+    }
+    let mut total = (accumulators[0] + accumulators[1]) + (accumulators[2] + accumulators[3]);
+    for (a, b) in left_rest.iter().zip(right_rest) {
+        total += a * b;
+    }
+    total
+}
+
+/// The same four-lane trick for a plain sum, which the level prior needs.
+fn sum(values: &[f64]) -> f64 {
+    let (chunks, rest) = values.as_chunks::<4>();
+    let mut accumulators = [0.0f64; 4];
+    for chunk in chunks {
+        for lane in 0..4 {
+            accumulators[lane] += chunk[lane];
+        }
+    }
+    let mut total = (accumulators[0] + accumulators[1]) + (accumulators[2] + accumulators[3]);
+    for value in rest {
+        total += value;
+    }
+    total
 }
 
 /// Per-voxel standard deviations at `rho`, from the Fisher information and an

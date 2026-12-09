@@ -100,6 +100,38 @@ condition number leaves f64 (a diverging CG residual, not a slow one). A level
 prior of ±0.5 g cm⁻³ on the mean density constrains that one direction and
 nothing else; it is a statement about the scene, so it is a configuration value.
 
+**What the solve costs, and which levers are not it.** The map is one CG solve
+per constrained voxel: on the default scene 641 columns at 118 iterations each,
+**75 670 iterations**, which on the page cost **4.1 s of a 14.5 s chain** (6.3 s
+on an earlier run of the same build) — the largest single stage after the sampled
+chain, and the one the cold-chain profile pointed at. Three candidate levers were
+built and measured natively against the scene itself (`32` rays, 1024 voxels, the
+scene's own density as the estimate, repeated runs), so the numbers below are
+about the kernel and not about a browser's mood.
+
+*Batching the columns is slower.* Solving 32 columns per sweep of the operator —
+the obvious way to amortise the sparse product — moves the map from **2.65 s to
+4.28 s** (medians over three runs). The operator has 1 280 non-zeros, so a sweep
+is not what the solve pays for; the per-column work over `x`, `r`, `p` and `Ap`
+is, and batching it adds strided access to exactly those vectors. Not shipped.
+
+*The level prior is not what CG is chasing.* Inverting the rank-one level term
+exactly in the preconditioner (Sherman–Morrison over `diag(B)⁻¹`) was expected to
+remove a 4-decade eigenvalue gap — `λ = 4` against `β/ε = 2 × 10⁴` — and it left
+the iteration count where it was: **75 721 → 75 670**. The slow directions are
+the TV modes the 32 rays barely see, not the level, and the extra pass per
+iteration costs more than 51 fewer iterations save. Not shipped.
+
+*What is left is latency, not bandwidth.* At 1024 entries a serial dot product is
+a thousand dependent adds: the vector units idle waiting on the previous add, and
+most of an iteration is three of those. Four independent accumulators — the same
+products in a different rounding order, bounded at `10⁻⁴` by the dense-inverse
+test — are faster in **5 of 6 paired rounds**: best run **2.15 s → 1.80 s**,
+medians **2.32 s → 1.99 s**, same 75 670 iterations and the same σ sum to seven
+digits. The remaining lever is the iteration count itself, which needs a
+multigrid preconditioner for the TV Laplacian rather than a better diagonal; this
+paragraph is the record that the two cheap levers are not it.
+
 **What the campaign found.** The bars above are now measured rather than
 asserted. `umbra sbc` (100 draws × 100 posterior draws, seed 7, 641 observable
 voxels) puts the pooled rank histogram at KS `D = 0.4972`, `p < 1e-39`, with
