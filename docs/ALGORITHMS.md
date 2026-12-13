@@ -479,8 +479,13 @@ pair a picture with a measurement of other data — so the preview carries the
 field and its grid, the caption says the rest is still running, and the
 committed state replaces all of it. The two times above are the cold-load probe's
 (`Page.navigate` to the canvas' first `width` attribute, and to the status line
-reading `Assembled`); no browser-check budget pins them yet, because both depend
-on how long the chain itself takes.
+reading `Assembled`), and the browser check pins the *order* rather than the
+times: every 100 ms it reads the status line and the canvas together, and it
+fails if the canvas has no width or no lit pixel before the status stops saying
+`Assembling`. That is the property a faster machine cannot change, so it is the
+one worth gating. The gate can fail: with the preview disabled the check reports
+"the density canvas was never painted while the chain was still running", which
+is the page this change replaced.
 
 **Boot is a tenth of the first visit, and the payload is already gated.** The
 cold load was then split into what happens before any compute and what is
