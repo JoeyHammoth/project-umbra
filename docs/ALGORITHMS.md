@@ -164,6 +164,37 @@ iterations. A grid with an odd axis, one below the coarsest level, or one whose
 coarsest precision is singular keeps the diagonal and behaves exactly as it did
 before the pyramid existed.
 
+**The pyramid in three dimensions.** The rows above are the page's slice — 1 024
+voxels, 32 rays. A11 is also asked about campaign volumes, so the same kernel was
+run on the campaign scene's geometry at 8³, 16³, 24³ and 40³ (`target/sigma-bench`,
+gitignored; native release, `-C target-cpu=native`, one ray per column at the
+page's 0.5 m pitch and the scene's own β/ε). Iterations per column fall from
+**41 to 10** at 8³, **76 to 14** at 16³, **115 to 19** at 24³ and **194 to 20** at
+40³ — 4.1–9.5× fewer, against 8.4× on the page — with the σ sums identical to
+seven digits in every pair. The wall clock is what moves with the volume: the
+pyramid's iteration count barely follows the grid (10 → 14 → 19 → 20 per column)
+while the diagonal's grows with it (41 → 76 → 115 → 194), so the ratio a
+five-applies-per-iteration cycle can spend widens as the volume grows. Measured
+per column, the pyramid is **1.5× slower at 8³** (medians 0.24 → 0.36 s over
+three paired rounds), **a wash at 16³** (5.11 → 4.90 s, paired ratios 0.93–1.14),
+**1.25× faster at 24³** and **2.3× faster at 40³**
+(257 → 110 ms per constrained column, one round). The 24³ row is the whole map:
+**13 824 columns, 515.0 s Jacobi against 412.8 s multigrid**, 114 → 19 iterations
+per column, σ sum 52.120499 either way — run separately rather than paired, so
+the ratio carries the machine's drift. So the pyramid's case is a volume case:
+1.3–1.5× on the page's 32², the same at the campaign's 24³, more as the volume
+grows.
+
+The 40³ row is measured per column, not per map. Each of its solves is the full
+64 000-voxel precision, but only 16 of the scene's 1 600 rays are kept, which
+constrains 640 columns and thins the data term every iteration applies — so the
+ratio is a direction rather than a precise speed-up. At the rate those columns
+paid, the whole map is **7 056 s (2.0 h) with the pyramid against 16 463 s (4.6 h)
+without**: a projection, because a serial map of that size is not something a
+session runs, and the 24³ map is the largest measured whole. None of this changes
+what ships: the page is 2-D, where the pyramid already pays, and the fallback
+still covers every grid that cannot coarsen.
+
 **What the campaign found.** The bars above are now measured rather than
 asserted. `umbra sbc` (100 draws × 100 posterior draws, seed 7, 641 observable
 voxels) puts the pooled rank histogram at KS `D = 0.4972`, `p < 1e-39`, with
@@ -464,8 +495,14 @@ other stage is already at or below a tenth of a second, and the tasks after
 `RECON` cannot be spread across workers while the operator, λ and counts a
 cached key depends on live in only one of them. The kernel has since changed
 (§A11's pyramid): the same task now costs **1.35 s** on the page against the
-4.1–6.3 s this profile measured, which keeps it the chain's largest stage and at
-a third of what it cost.
+4.1–6.3 s this profile measured. Re-measured on the merged build (six runs of the
+same probe, 2026-12-14), the cold chain is **4.0–7.0 s** from navigation to
+`Assembled` and `UNCERTAINTY` is **1.7–3.5 s** of it — **31–51%**, not 87–89%.
+The rest is the two `EXPECTED` tasks the Observatory asks for (0.5–1.2 s each, on
+other workers, so they overlap), `MCMC` at 0.35–0.6 s, `LEE_CALIB` 0.13–0.33 s,
+`BUILD_SYSTEM` 0.3–0.5 s, and every remaining stage at or below 0.07 s. The σ map
+is still the largest single worker, but it is no longer the chain: it is half of
+it, with a second of everything else and a second of boot beside it.
 
 **The page does not wait for the chain to draw.** The committed state is one
 consistent universe — density, scan, bars, ellipse, toys — and it can only exist
@@ -521,6 +558,27 @@ the only lever there is a smaller first render — a design change, not a fetch
 that can be deferred. This run's whole of boot is 617 ms and its chain 4.9 s, on
 the same build whose earlier cold load was 12.3 s: the split is the part that
 holds, the totals are the machine's.
+
+**What those two phases spend, now that they are sampled.** The probe can also
+run a V8 CPU profile across the boot (`UMBRA_CPU_PROFILE=1`, 0.1 ms sampler), and
+it records long tasks and paint entries beside it. Two runs of the merged build
+put the chunk at **187–256 ms**, the commit **181–251 ms** after it, the content
+key **260–409 ms** after that, and the spawn and post together **2–33 ms**. Inside
+the commit window the profile attributes **118 of 183 ms to JavaScript from the
+app bundle** — the render and the DOM insertions — plus 28 ms to `(program)`;
+the long-task observer sees exactly two tasks there, **70 ms and 101 ms**, which
+is the module work and the render-and-commit. The window after it is not React at
+all: **325 of 354 ms is `(program)`**, with about 20 ms of named functions, and
+`first-contentful-paint` lands at **648 ms, 8 ms after the content key starts**.
+So the gap is one paint of one page, not an effect doing arithmetic: React's
+commit is cheap, and what follows it is the browser styling, laying out and
+rasterising 153 elements and 4 canvases (the DOM the first commit actually
+produces). That is also why "a smaller first render" has a narrow meaning here:
+there is no large component tree to memoise, so the only levers left are fewer
+canvases or less style before the first paint — a design change, and one whose
+price the software rasteriser used by the headless check exaggerates. On a
+GPU-composited browser the same paint is a fraction of 250 ms, which is why the
+check gates the order of the early paint rather than any of these times.
 
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
