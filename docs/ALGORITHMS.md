@@ -128,9 +128,41 @@ most of an iteration is three of those. Four independent accumulators — the sa
 products in a different rounding order, bounded at `10⁻⁴` by the dense-inverse
 test — are faster in **5 of 6 paired rounds**: best run **2.15 s → 1.80 s**,
 medians **2.32 s → 1.99 s**, same 75 670 iterations and the same σ sum to seven
-digits. The remaining lever is the iteration count itself, which needs a
-multigrid preconditioner for the TV Laplacian rather than a better diagonal; this
-paragraph is the record that the two cheap levers are not it.
+digits. The remaining lever is the iteration count itself, which needs more than
+a better diagonal; the next paragraph is the one that bought it.
+
+**The iteration count was the lever, and a pyramid collects it.** The solve is
+now preconditioned by a symmetric V-cycle over aggregated grids — 32 × 32 →
+16 × 16 → 8 × 8, the coarsest inverted outright — in front of the same
+conjugate gradients. Every level is the *exact* Galerkin product `PᵀAP` of the
+level below it, with `P` piecewise-constant over 2 × 2 blocks: a ray's path
+lengths are summed into the block it crosses, a prior edge inside a block
+contributes nothing (a block-constant field has no difference across it) and
+one between blocks keeps its weight, and the level prior scales by the block's
+area. So the coarse problem is the same physics on fewer voxels rather than a
+coarse approximation of it, which a test checks entry by entry against the
+operator. Measured on the scene in five paired rounds (`Jacobi`, then
+`Multigrid`, so the machine's drift cannot be read as their difference):
+**75 675 → 9 032 iterations** — 118 → 14 per column, **8.4× fewer** — best
+**1.54 s → 0.99 s**, medians **1.81 s → 1.42 s**, four of the five rounds in
+the pyramid's favour, with the σ sum **3.603130**, the 383 unconstrained voxels
+and the worst residual `1.0e-6` identical. In the wasm build the same task cost
+**1.35 s** where the cold-chain profile below recorded 4.1–6.3 s.
+
+The wall clock gains less than the iteration count because a V-cycle is not one
+apply: at 1024 voxels a sweep, a restriction and three levels' bookkeeping are
+all small enough that overhead is a real fraction of the arithmetic, and a
+preconditioned iteration cost about eight of the diagonal's. That ratio is also
+why the pyramid is bounded (six levels, and no more than 65 536 voxels) rather
+than applied everywhere: each level holds its own copy of `L`, and a system
+large enough for that copy to matter is one where the memory is worth more than
+the iterations. Two sweeps per side were measured too — 8 160 iterations — in a
+different window, where the paired ratios (0.64–0.92) overlap the single-sweep
+run's (0.50–1.20), so the machine could not separate them; one sweep per side
+is what ships, because it does fewer applies per iteration for 11% more
+iterations. A grid with an odd axis, one below the coarsest level, or one whose
+coarsest precision is singular keeps the diagonal and behaves exactly as it did
+before the pyramid existed.
 
 **What the campaign found.** The bars above are now measured rather than
 asserted. `umbra sbc` (100 draws × 100 posterior draws, seed 7, 641 observable
@@ -427,11 +459,13 @@ asked for on the counts before — and every other stage together **0.6–0.8 s*
 scene and seed, so it was a hit). Without the sampled map the chain is
 **4.7–7.1 s**, of which the σ map is **87–89%**: one conjugate-gradient solve
 per voxel for the diagonal of a 1024 × 1024 precision, Jacobi-preconditioned and
-capped at 400 iterations. The lever is that kernel — a deflation of the level
-prior, or a stronger preconditioner than the Jacobi diagonal — and not
-scheduling: every other stage is already at or below a tenth of a second, and
-the tasks after `RECON` cannot be spread across workers while the operator, λ
-and counts a cached key depends on live in only one of them.
+capped at 400 iterations. The lever was that kernel, and not scheduling: every
+other stage is already at or below a tenth of a second, and the tasks after
+`RECON` cannot be spread across workers while the operator, λ and counts a
+cached key depends on live in only one of them. The kernel has since changed
+(§A11's pyramid): the same task now costs **1.35 s** on the page against the
+4.1–6.3 s this profile measured, which keeps it the chain's largest stage and at
+a third of what it cost.
 
 **The page does not wait for the chain to draw.** The committed state is one
 consistent universe — density, scan, bars, ellipse, toys — and it can only exist

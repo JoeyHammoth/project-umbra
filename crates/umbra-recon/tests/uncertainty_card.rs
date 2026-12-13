@@ -242,6 +242,7 @@ fn the_prior_keeps_a_limited_angle_grid_from_having_no_bars() {
         // No prior at all — no TV curvature and no level: the data-only matrix
         // is singular, which is the state this test is asking about.
         level_sigma: 0.0,
+        ..LaplaceConfig::default()
     };
     let bare = ResultCard::new(SolverKind::PoissonMap, &problem, &rho, None, &bare_budget);
     assert!(
