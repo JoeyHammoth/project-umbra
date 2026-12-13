@@ -277,12 +277,49 @@ async function main() {
 
     const expression =
       "document.querySelector('[data-testid=\\\"build-status\\\"]')?.textContent ?? ''";
+    /**
+     * The status line and the density canvas, in one observation.
+     *
+     * The chain commits one consistent universe — density, scan, bars, ellipse,
+     * toys — and can only do that after its last stage, but the field itself is
+     * finished at `RECON`, the fourth of ten. The page therefore paints it then
+     * and withholds everything measured from the previous field. That is an
+     * ordering claim rather than a timing one, so it is checked as one: pixels on
+     * the canvas *while* the status still reads "Assembling", at whatever speed
+     * the machine runs. `lit` counts non-zero red pixels, which the heatmap's own
+     * first stop guarantees for any density above zero and which zero stays
+     * black at. A canvas that was never drawn has no `width` attribute at all.
+     */
+    const snapshot = `(() => {
+      const status = document.querySelector('[data-testid="build-status"]')?.textContent ?? '';
+      const canvas = document.querySelector('canvas[data-testid="density"]');
+      let width = null;
+      let lit = 0;
+      if (canvas) {
+        width = canvas.getAttribute('width');
+        const context = canvas.getContext('2d');
+        if (width !== null && context) {
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+          for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 0) lit += 1;
+        }
+      }
+      return { status, width, lit };
+    })()`;
     let text = '';
-    for (let attempt = 0; attempt < 240; attempt += 1) {
-      const reply = await client.send('Runtime.evaluate', { expression, returnByValue: true });
-      text = reply.result?.result?.value ?? '';
+    let preview = null;
+    for (let attempt = 0; attempt < 600; attempt += 1) {
+      const reply = await client.send('Runtime.evaluate', {
+        expression: snapshot,
+        returnByValue: true,
+      });
+      const seen = reply.result?.result?.value ?? {};
+      text = seen.status ?? '';
+      // 32 is the default scene's grid; the canvas is checked against it below.
+      if (!preview && seen.width === '32' && seen.lit > 0) {
+        preview = seen;
+      }
       if (text && !text.includes('Assembling')) break;
-      await sleep(250);
+      await sleep(100);
     }
 
     if (!text || text.includes('Assembling')) {
@@ -297,6 +334,21 @@ async function main() {
     const match = STATUS.exec(text);
     if (!match) {
       throw new Error(`the build reported a failure: ${text}\n` + diagnostics(client, logLines));
+    }
+    // The field has to be on the canvas before the chain commits. Waiting for
+    // the last stage to draw it is what the page used to do, and it is a third
+    // of the visit.
+    if (!preview) {
+      throw new Error(
+        'the density canvas was never painted while the chain was still running: ' +
+          'the page waited for every stage to finish',
+      );
+    }
+    if (!preview.status.includes('Assembling')) {
+      throw new Error(
+        `the density canvas was first painted only once the chain had committed ` +
+          `(status: ${JSON.stringify(preview.status.slice(0, 160))})`,
+      );
     }
     const observed = {
       rays: Number(match[1]),
