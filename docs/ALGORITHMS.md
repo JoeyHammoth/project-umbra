@@ -466,6 +466,23 @@ the operator build; splitting those would need timing inside the worker's own
 script. The chain's total moves with the machine (15.1 s on an earlier run of the
 same build); the 1.3 s of boot is the part that did not.
 
+**That gap, split into the three things that can be in it.** Patched before the
+page's own scripts run, the probe now marks the moment the status element first
+exists (React's first commit), the moment the first content key's SHA-256 starts,
+the moment a `Worker` is constructed, and the moment of the first `postMessage`.
+A later run of the same probe — after the pyramid and the early paint, so its
+chain is shorter — put the chunk at **145 ms** and the first post at **617 ms**:
+of the **472 ms**, **196 ms is React's first commit**, **256 ms is the first paint
+and the effect that runs after it** (it ends where the content key starts),
+**19 ms is the worker thread** and **1 ms is the post**. The pool is not the gap,
+and neither is storage: the cache's first `open` lands at **883 ms**, after
+`BUILD_SYSTEM` has already replied, because the first chain after a load is
+`fresh` and never looks a key up. So the gap is the page drawing itself once, and
+the only lever there is a smaller first render — a design change, not a fetch
+that can be deferred. This run's whole of boot is 617 ms and its chain 4.9 s, on
+the same build whose earlier cold load was 12.3 s: the split is the part that
+holds, the totals are the machine's.
+
 One 6.8 s return in the same run put **4.7 s in the `EVENT_MC` read alone** while
 the other returns read the same record in 0.19–0.25 s. That is a main-thread
 stall — garbage collection or the software rasteriser — rather than a property
