@@ -1,30 +1,107 @@
-:root {
-  color-scheme: dark;
-  --bg: #08090d;
-  --panel: #101319;
-  --ink: #e8edf5;
-  --muted: #8b98ab;
-  --accent: #f2c14e;
-  --rule: #1d2430;
-  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-}
+@import './tokens.css';
+
+/* Tokens live in `tokens.css`; this file is the shell built from them. */
 
 * {
   box-sizing: border-box;
 }
 
+html {
+  background: var(--bg);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-body);
+  -webkit-font-smoothing: antialiased;
+}
+
 body {
   margin: 0;
-  background: radial-gradient(circle at 20% 0%, #16202e 0%, var(--bg) 55%);
+  background: radial-gradient(circle at 20% 0%, var(--bg-halo) 0%, var(--bg) 55%);
   color: var(--ink);
   min-height: 100vh;
+}
+
+a {
+  color: var(--accent-2);
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+
+/* Visible only once focused: a keyboard reader's first tab stop. */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  padding: var(--space-2) var(--space-4);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  z-index: 10;
+}
+
+.skip-link:focus {
+  left: var(--space-4);
+  top: var(--space-2);
+}
+
+.masthead-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+/* The switch states what it does, so the colour change is never the only signal. */
+.theme-toggle {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.theme-toggle:hover,
+.theme-toggle:focus-visible {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.links a {
+  color: var(--muted);
+}
+
+.links a:hover {
+  color: var(--accent);
 }
 
 .shell {
   max-width: 54rem;
   margin: 0 auto;
-  padding: 4rem 1.5rem 6rem;
-  line-height: 1.6;
+  padding: var(--space-7) var(--space-5) var(--space-8);
 }
 
 .eyebrow {
@@ -40,6 +117,7 @@ h1 {
   font-size: clamp(2.6rem, 8vw, 4.2rem);
   letter-spacing: 0.14em;
   font-weight: 300;
+  line-height: var(--leading-tight);
 }
 
 .lede {
@@ -49,11 +127,11 @@ h1 {
 }
 
 section {
-  margin-top: 3rem;
+  margin-top: var(--space-7);
   background: var(--panel);
   border: 1px solid var(--rule);
-  border-radius: 0.75rem;
-  padding: 1.5rem;
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
 }
 
 h2 {
@@ -79,7 +157,7 @@ ol.stages li {
 }
 
 .kind {
-  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-family: var(--font-mono);
   font-size: 0.82rem;
   color: var(--accent);
 }
@@ -111,8 +189,8 @@ ol.stages li {
      being eyeballed for. */
   image-rendering: pixelated;
   border: 1px solid var(--rule);
-  border-radius: 0.5rem;
-  background: #05060a;
+  border-radius: var(--radius-md);
+  background: var(--plot-bg);
 }
 
 .density figcaption {
@@ -339,9 +417,9 @@ footer {
 }
 
 code {
-  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-family: var(--font-mono);
   font-size: 0.85em;
-  color: #cfe3ff;
+  color: var(--accent-2);
 }
 
 @media (max-width: 34rem) {
@@ -380,8 +458,8 @@ code {
   aspect-ratio: 320 / 296;
   image-rendering: pixelated;
   border: 1px solid var(--rule);
-  border-radius: 0.5rem;
-  background: #05060a;
+  border-radius: var(--radius-md);
+  background: var(--plot-bg);
   cursor: ew-resize;
   touch-action: none;
 }
@@ -430,8 +508,8 @@ code {
   max-width: 20rem;
   height: auto;
   border: 1px solid var(--rule);
-  border-radius: 0.4rem;
-  background: #05060a;
+  border-radius: var(--radius-sm);
+  background: var(--plot-bg);
 }
 
 .counts figcaption,
@@ -452,8 +530,8 @@ code {
   aspect-ratio: 1 / 1;
   image-rendering: pixelated;
   border: 1px solid var(--rule);
-  border-radius: 0.5rem;
-  background: #05060a;
+  border-radius: var(--radius-md);
+  background: var(--plot-bg);
 }
 
 /* One column when the panel is narrower than the schematic plus a usable

@@ -881,6 +881,7 @@ Every monument scenario is **schematic**: dimensions rounded to a few significan
 | Web app manifest | `web/public/manifest.webmanifest` | < 1 KB | repo licence | fetched by the browser |
 | App icon | `web/public/icon.svg` | < 1 KB | generated in-repo (CC0) | manifest / tab |
 | Service worker | `web/public/sw.js` | < 5 KB | repo licence | registered after first paint |
+| Static 404 page | `web/public/404.html` | < 5 KB | repo licence | served by Pages for unknown paths; one inline script computes the way back |
 
 No photogrammetry, no decorative textures, no remote fonts. A texture that is not a data volume does not belong in this app.
 

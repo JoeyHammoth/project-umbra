@@ -3,7 +3,9 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { DensityView } from './DensityView';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
+import { ThemeToggle } from './ThemeToggle';
 import { Timeline } from './Timeline';
+import { THEME } from './theme';
 
 // three.js is a lazily imported chunk: it is only needed once the event sample
 // exists, and the landing route's payload budget should not pay for it.
@@ -767,14 +769,25 @@ export function App() {
 
   return (
     <main className="shell">
-      <header>
-        <p className="eyebrow">Muon tomography observatory</p>
+      <a className="skip-link" href="#reconstruction">
+        Skip to the reconstruction
+      </a>
+      <header className="masthead">
+        <div className="masthead-top">
+          <p className="eyebrow">Muon tomography observatory</p>
+          <ThemeToggle />
+        </div>
         <h1>UMBRA</h1>
         <p className="lede">
           Build a pyramid, hide a chamber, place detectors — then do the inverse
           problem for real: reconstruct the density, decide whether the void
           exists, and choose where the next detector should go.
         </p>
+        <nav className="links" aria-label="Project">
+          <a href={THEME.links.docs}>Documentation</a>
+          <a href={THEME.links.repo}>Source</a>
+          <a href={THEME.links.wiki}>Wiki</a>
+        </nav>
       </header>
 
       <Observatory sceneJson={scene} exposure={exposure} onSceneChange={setScene} />
@@ -1105,6 +1118,13 @@ export function App() {
         <p>
           Spec: <code>source/UMBRA_DESIGN_SPEC.md</code>. Docs:{' '}
           <code>docs/ARCHITECTURE.md</code>, <code>docs/ROADMAP.md</code>.
+        </p>
+        <p>
+          Everything on this page runs in your browser: the same build is the
+          static site, with no account and no backend. Read the{' '}
+          <a href={THEME.links.docs}>documentation</a>, the{' '}
+          <a href={THEME.links.wiki}>wiki</a>, or the{' '}
+          <a href={THEME.links.repo}>source</a>. MIT licensed.
         </p>
       </footer>
     </main>

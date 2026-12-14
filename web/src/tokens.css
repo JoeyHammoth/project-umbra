@@ -1,0 +1,98 @@
+/*
+ * Design tokens: the one place colour, type, space, shape and motion are set.
+ *
+ * The site follows the shared foundation's `aurora` preset with this project's
+ * own hue: amber instrument light on a near-black bench, and a cool blue where a
+ * measurement is quoted. `--bg`, `--panel`, `--ink`, `--muted`, `--accent` and
+ * `--rule` are the names the components already use; everything below them is
+ * the scale those names are drawn from.
+ *
+ * Both themes are first-class. The instrument canvases stay dark in both — a
+ * density map is read against black, like an oscilloscope trace — so the ramps in
+ * `ramp.ts` and the plot backgrounds do not move when the shell does.
+ *
+ * Values are OKLCH so the accent hue can be re-tuned without breaking contrast.
+ * Check `--muted` and `--accent` against `--bg` in both themes after any change:
+ * 4.5:1 for text, 3:1 for UI.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- Project character ---- */
+  --hue: 85; /* amber: the instrument's own light */
+  --hue-2: 215; /* cool blue: measurements, links */
+  --chroma: 0.14;
+
+  /* ---- Type ---- */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Menlo, Consolas, monospace;
+  --font-display: var(--font-sans);
+
+  --text-xs: clamp(0.75rem, 0.73rem + 0.1vw, 0.8125rem);
+  --text-sm: clamp(0.875rem, 0.85rem + 0.12vw, 0.9375rem);
+  --text-base: clamp(1rem, 0.96rem + 0.2vw, 1.0625rem);
+  --text-lg: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+  --text-xl: clamp(1.3rem, 1.15rem + 0.6vw, 1.6rem);
+  --text-2xl: clamp(1.6rem, 1.35rem + 1.1vw, 2.2rem);
+  --text-3xl: clamp(2.2rem, 1.7rem + 2vw, 3.4rem);
+
+  --leading-tight: 1.18;
+  --leading-body: 1.65;
+  --measure: 46rem;
+
+  /* ---- Space (4 px base) ---- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+
+  /* ---- Shape ---- */
+  --radius-sm: 0.35rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-pill: 999px;
+
+  /* ---- Motion ---- */
+  --dur-fast: 140ms;
+  --dur-base: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* ---- Palette: dark (default) ---- */
+  --bg: oklch(0.14 0.008 var(--hue-2));
+  --bg-halo: oklch(0.22 0.03 var(--hue-2));
+  --panel: oklch(0.18 0.01 var(--hue-2));
+  --plot-bg: oklch(0.11 0.01 var(--hue-2));
+  --ink: oklch(0.94 0.008 var(--hue));
+  --muted: oklch(0.72 0.02 var(--hue-2));
+  --accent: oklch(0.82 0.14 var(--hue));
+  --accent-2: oklch(0.78 0.09 var(--hue-2));
+  --accent-fg: oklch(0.16 0.02 var(--hue));
+  --rule: oklch(0.30 0.012 var(--hue-2));
+  --glow: oklch(0.82 0.14 var(--hue) / 0.16);
+  --focus: oklch(0.86 0.14 var(--hue));
+
+  /* The reset relies on these; a theme that forgets one is a visible defect. */
+  --header-height: 0;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: oklch(0.985 0.004 var(--hue));
+  --bg-halo: oklch(0.95 0.014 var(--hue));
+  --panel: oklch(1 0 0);
+  --ink: oklch(0.22 0.012 var(--hue-2));
+  --muted: oklch(0.47 0.02 var(--hue-2));
+  --accent: oklch(0.48 0.11 var(--hue));
+  --accent-2: oklch(0.47 0.09 var(--hue-2));
+  --accent-fg: oklch(0.99 0 0);
+  --rule: oklch(0.89 0.008 var(--hue-2));
+  --glow: oklch(0.72 0.12 var(--hue) / 0.18);
+  --focus: oklch(0.45 0.12 var(--hue));
+}
