@@ -80,10 +80,12 @@ The site has no Astro project to hold a `site.config.ts`, so the manifest is
    every file under `web/public/` needs a spec §8.4 row. The social preview lives
    in `.github/assets/` and is uploaded by hand instead; the link preview carries
    text only.
-4. **No markdownlint or link-check CI job.** Adding either would gate every pull
-   request on a new tool with its own backlog of findings across 100+ documents.
-   The repository's own gates stay as they are; a docs-linting workflow is listed
-   below as the next step rather than smuggled in.
+4. **No markdownlint or link-check CI job.** The decision for the link check is
+   recorded in [ADR 0004](docs/adr/0004-docs-link-check.md): gate relative links
+   on pull requests, resolve wiki page names through the `X` → `X.md` rewrite,
+   and keep external URLs on a weekly schedule. The check itself is issue #103
+   and is left there rather than folded into this change. Markdownlint stays a
+   separate warning-level question.
 5. **No wiki-sync workflow.** Whether the default `GITHUB_TOKEN` may push to a
    wiki is not something this repository can test before merging, and a job that
    fails on every push to `main` is worse than no job. `tools/sync-wiki.sh` does
