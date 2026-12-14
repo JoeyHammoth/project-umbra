@@ -1,36 +1,48 @@
-# UMBRA — An Interactive Muon-Tomography Observatory
-
+<!-- BANNER:START -->
 <p align="center">
-  <a href="https://github.com/JoeyHammoth/project-umbra/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/JoeyHammoth/project-umbra/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://joeyhammoth.github.io/project-umbra/"><img alt="Live site" src="https://img.shields.io/badge/live-site-blue"></a>
-  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <img alt="UMBRA: an interactive muon-tomography observatory" src=".github/assets/banner-light.svg" width="100%">
+  </picture>
 </p>
+<!-- BANNER:END -->
+
+# UMBRA
 
 Cosmic-ray muons image the inside of large structures. Stone absorbs them far
 more than air, so a hidden chamber shows up as an excess of muons from a
 particular direction — that is how the ScanPyramids team found the Big Void in
-2017. **UMBRA** turns that into an instrument you can drive in a browser: build a
+2017. UMBRA turns that into an instrument you can drive in a browser: build a
 pyramid, hide a chamber, place detectors, watch muons rain down, reconstruct the
 density, and then do the statistics properly — is the void real, how confident
 are we, and where should the next detector go?
 
 Everything runs client-side. Static hosting, no accounts, no backend, £0/month.
-**[Open it →](https://joeyhammoth.github.io/project-umbra/)** — no install, no
-account; the site is the `web/dist` build of every `main` push, published by
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
 
-> **Status: early, but it runs end to end.** A 2-D scene is traversed into a CSR
-> path-length operator, counts are simulated from it, A1 and A2 reconstruct them,
-> and the A6 scan reports a global significance calibrated against a
-> 3×10⁵-toy campaign on the plane and a 10⁶-toy campaign on a volume, both
-> passing ([docs/ROADMAP.md](docs/ROADMAP.md)). A8/A11 close out M3;
-> inference, experiment design and the observatory (M4–M6) are still open.
+<!-- BADGES:START -->
+[![CI status](https://img.shields.io/github/actions/workflow/status/JoeyHammoth/project-umbra/ci.yml?branch=main&style=flat-square&labelColor=08090d&label=CI)](https://github.com/JoeyHammoth/project-umbra/actions/workflows/ci.yml)
+[![Latest tag](https://img.shields.io/github/v/tag/JoeyHammoth/project-umbra?style=flat-square&labelColor=08090d&label=tag)](https://github.com/JoeyHammoth/project-umbra/tags)
+[![Licence: MIT](https://img.shields.io/github/license/JoeyHammoth/project-umbra?style=flat-square&labelColor=08090d)](LICENSE)
+[![Documentation](https://img.shields.io/badge/docs-online-1f6f8b?style=flat-square&labelColor=08090d)](docs)
+<!-- BADGES:END -->
+
+[Open the observatory](https://joeyhammoth.github.io/project-umbra/) · [Documentation](docs) · [Wiki](https://github.com/JoeyHammoth/project-umbra/wiki) · [Discussions](https://github.com/JoeyHammoth/project-umbra/discussions)
 
 ![UMBRA showing an orange reconstructed density map and a blue Z-score scan for the default scene](docs/assets/lab-default-scene.png)
 
 The default scene pairs the reconstructed density (left) with the scan for local density deficits (right).
 
-## Why UMBRA?
+## Status
+
+> [!NOTE]
+> **Early, but it runs end to end.** A 2-D scene is traversed into a CSR
+> path-length operator, counts are simulated from it, A1 and A2 reconstruct them,
+> and the A6 scan reports a global significance calibrated against a 3×10⁵-toy
+> campaign on the plane and a 10⁶-toy campaign on a volume, both passing
+> ([docs/ROADMAP.md](docs/ROADMAP.md)). A8/A11 close out M3; inference,
+> experiment design and the observatory (M4–M6) are still open.
+
+## Why UMBRA
 
 - **The problem.** Muon tomography is usually taught as a picture — muons pass
   through, dense rock blocks them — and the picture hides the three parts that
@@ -48,62 +60,91 @@ The default scene pairs the reconstructed density (left) with the scan for local
   in [docs/PHYSICS.md](docs/PHYSICS.md) — and the error is shown on screen rather
   than left in a paper.
 
-## What it will do
+## What it does
 
-| Layer | Responsibility |
+| | |
 |---|---|
-| `umbra-core` | Grids, CSR path-length operator and its adjoint, primitives, RNG |
-| `umbra-physics` | Muon flux, CSDA energy loss, multiple scattering, detector model |
-| `umbra-forward` | System builder (DDA traversal), forward/adjoint model, analytic chords |
-| `umbra-recon` | A1–A5 solvers: transmission EM, Poisson MAP, PDHG, sparse deviation, PnP |
-| `umbra-stats` | A6/A8/A11: profile-likelihood scans, Asimov, look-elsewhere, SPRT, SBC |
-| `umbra-infer` | A7: parametric void posteriors, ensemble MCMC, nested sampling |
-| `umbra-design` | A9: Asimov utility maps and greedy detector placement |
-| `umbra-vis` | A10: Fisher sensitivity, local PSF, null-space modes, coverage roses |
-| `umbra-wasm` | Thin `wasm-bindgen` façade — marshals data, contains no science |
-| `umbra-cli` | Native tools: table generation, oracle parity, SBC datasets, benchmarks |
-| `web` | React + TypeScript front end, workers, Three.js renderer, plots |
+| **Forward model** | A scene becomes a sparse path-length operator; muon flux, energy loss and the detector model turn it into expected counts at any exposure |
+| **Reconstruction** | A1–A5 solvers on the same data: transmission EM, Poisson MAP with one-sided sparsity, PDHG, plug-and-play |
+| **Detection** | A6 profile-likelihood scan, Asimov sensitivity, and a look-elsewhere correction against background-only toys |
+| **Inference** | A7 posterior on a void, with convergence diagnostics stated rather than assumed |
+| **Design** | A9 utility maps and greedy detector placement: where the next detector buys the most information |
+| **Visibility** | A10 Fisher sensitivity, local PSF and null-space modes: what the geometry can never show you |
 
-Dependency rule: `core ← physics ← forward ← {recon, stats, infer, design, vis} ← wasm`.
-Only `wasm` and `cli` are leaves. No cycles; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## Quick start
 
-## Quickstart
+Prerequisites: stable Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` matching `Cargo.lock`, and Node.js 20.19+ or 22.12+ (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 
 ```bash
-# compute core (no web dependencies; runs natively and compiles to wasm)
-cargo test --workspace
-cargo run -p umbra-cli
+git clone https://github.com/JoeyHammoth/project-umbra.git
+cd project-umbra && cargo test --workspace
+```
 
-# front end
+```bash
 cd web && npm ci && npm run dev
 ```
 
-The design specification, including all the equations, the algorithm portfolio,
-the offline-tooling and testing strategy, the risk register and the appendices,
-lives at [source/UMBRA_DESIGN_SPEC.md](source/UMBRA_DESIGN_SPEC.md) (v0.2,
-complete through §14).
-The original CT lab that seeded the ray-integral picture is preserved unmodified
-in [source/ctlab](source/ctlab).
+Open <http://localhost:5173/project-umbra/>. The page assembles the default scene
+on load and prints its own result: rays × voxels, non-zero path lengths, the
+events drawn, the reconstructed field and the scan's peak.
 
-## Documentation map
+## How it works
+
+```mermaid
+flowchart LR
+  scene[Scene spec] --> build[BUILD_SYSTEM: CSR path lengths]
+  build --> expected[EXPECTED: lambda from density]
+  expected --> sim[SIMULATE: Poisson counts]
+  sim --> recon[RECON: A1-A5]
+  sim --> scan[SCAN + LEE: is it real?]
+  sim --> mcmc[MCMC: what is it?]
+  build --> design[DESIGN: where next?]
+  build --> psf[PSF: what can never be seen?]
+```
+
+Each stage is a task with a content key, so a changed input invalidates only its
+descendants; results are cached in IndexedDB and a URL reproduces its universe.
+The Rust core compiles to WebAssembly and stays on the worker side; arrays cross
+the boundary as transferred `Float32Array`/`Uint32Array` buffers, never as JSON.
+Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the layers, the crate rule
+and the budgets.
+
+## Documentation
 
 | Document | Contents |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, crates, task graph, Rust ↔ TS contract, invariants |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Layers, crates, task graph, Rust ↔ TypeScript contract, invariants |
 | [docs/PHYSICS.md](docs/PHYSICS.md) | Forward model, constants, fidelity levels, documented approximations |
 | [docs/ALGORITHMS.md](docs/ALGORITHMS.md) | The A1–A13 portfolio, what each buys, current status |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M0–M6 with exit criteria |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, CI, offline tooling |
 | [docs/adr](docs/adr) | Architecture decision records |
 | [GLOSSARY.md](GLOSSARY.md) | Domain vocabulary used in code, issues and docs |
-| [Wiki](https://github.com/JoeyHammoth/project-umbra/wiki) | Same material, browsable |
+| [source/UMBRA_DESIGN_SPEC.md](source/UMBRA_DESIGN_SPEC.md) | The design specification: equations, portfolio, tooling, risks, appendices |
+| [Wiki](https://github.com/JoeyHammoth/project-umbra/wiki) | FAQ, troubleshooting and worked examples for readers |
+
+The design spec is v0.2 and complete through §14. The original CT lab that seeded
+the ray-integral picture is preserved unmodified in [source/ctlab](source/ctlab).
+
+## Compatibility
+
+| Component | Supported |
+|---|---|
+| Rust | stable, pinned by `rust-toolchain.toml`; CI uses 1.100.0 |
+| Node.js | 20.19+ or 22.12+ (Vite 8's floor); CI uses 22 |
+| Browser | any with WebAssembly and module workers; WebGL2 adds the 3-D track view, and the 2-D view is the fallback |
 
 ## Contributing
 
 Contributions are welcome, including docs fixes and a failing test for a bug you
 found. See [CONTRIBUTING.md](CONTRIBUTING.md); the short version is one ticket
 per branch, a conventional commit subject, and PRs that state acceptance
-criteria and evidence.
+criteria and evidence. Run the gates before you push:
+
+```bash
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cd web && npm test && npm run typecheck && npm run build
+```
 
 New here? Look for [`good first issue`](https://github.com/JoeyHammoth/project-umbra/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
 for something sized to an evening, or [`help wanted`](https://github.com/JoeyHammoth/project-umbra/issues?q=is%3Aopen+label%3A%22help+wanted%22)

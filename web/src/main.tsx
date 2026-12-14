@@ -2,7 +2,18 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { App } from './App';
+import { applyTheme, initialTheme, readStoredTheme } from './theme';
 import './styles.css';
+
+// Before the first paint, so a reader who chose light does not get a flash of the
+// dark canvas. The stored choice wins; otherwise the operating system decides.
+applyTheme(
+  initialTheme(
+    readStoredTheme(window.localStorage),
+    window.matchMedia('(prefers-color-scheme: light)').matches,
+  ),
+  document.documentElement,
+);
 
 const container = document.getElementById('root');
 if (!container) {
