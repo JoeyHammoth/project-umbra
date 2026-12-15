@@ -120,7 +120,13 @@ export interface Payloads {
     warmup: number;
     thin: number;
   };
+  /**
+   * A9 placement over the candidates `edge_candidates` derives from the scene:
+   * `candidateCount` positions along the bottom edge, a three-void prior with
+   * equal weights, and the utility scale `kappa`.
+   */
   DESIGN: { sceneKey: string; candidateCount: number; kappa: number };
+  /** A10's local response and coverage rose for one voxel of a built system. */
   PSF: { systemKey: string; voxel: number };
   EVENT_MC: { sceneKey: string; seed: string; tracks: number };
 }
@@ -275,8 +281,18 @@ export interface Results {
      */
     logBayesFactor: number | null;
   };
-  DESIGN: { utility: ArrayBufferView; greedyOrder: number[] };
-  PSF: { psf: ArrayBufferView; coverage: ArrayBufferView };
+  DESIGN: {
+    /** Asimov utility of each candidate placed alone, in candidate order. */
+    utility: ArrayBufferView;
+    /** All candidate indices, in greedy placement order. */
+    greedyOrder: number[];
+  };
+  PSF: {
+    /** Local point-spread function, one entry per voxel. */
+    psf: ArrayBufferView;
+    /** Coverage rose packed as `[az, zen, weight]` triples, heaviest bin first. */
+    coverage: ArrayBufferView;
+  };
   /**
    * One packed buffer of survivors, `stride` floats per track:
    * detector, origin `x y z`, direction `x y z`, energy in GeV, opacity in

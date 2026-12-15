@@ -56,6 +56,24 @@ class FakeCore implements ComputeCore {
     };
   }
 
+  designUtility = new Float32Array([0.2, 0.5, 0.1]);
+  designOrder = new Uint32Array([1, 0, 2]);
+
+  design(sceneKey: string, candidateCount: number, kappa: number) {
+    this.throwIfFailing();
+    this.calls.push(`design ${sceneKey} ${candidateCount} ${kappa}`);
+    return { utility: this.designUtility, greedyOrder: this.designOrder };
+  }
+
+  psfMap = new Float32Array([0, 1, 0]);
+  coverageRose = new Float32Array([0.1, 0.2, 0.5, 0.3, 0.4, 0.5]);
+
+  psf(systemKey: string, voxel: number) {
+    this.throwIfFailing();
+    this.calls.push(`psf ${systemKey} ${voxel}`);
+    return { psf: this.psfMap, coverage: this.coverageRose };
+  }
+
   eventMc(systemKey: string, seed: bigint, tracks: number) {
     this.throwIfFailing();
     this.calls.push(`event-mc ${systemKey} ${seed} ${tracks}`);
@@ -621,12 +639,48 @@ test('the look-elsewhere calibration transfers its curve and keeps the scan it c
 
 test('a stage still without an entry point is an error event, not a thrown exception', () => {
   const core = new FakeCore();
-  const event = handleTask(core, request('PSF', { systemKey: 'scene', voxel: 12 }));
+  const event = handleTask(core, request('LOAD_TABLES', { tableVersion: 'v1' }));
 
   const { code, message } = asError(event);
   assert.equal(code, 'unimplemented');
-  assert.match(message, /PSF/);
+  assert.match(message, /LOAD_TABLES/);
   assert.deepEqual(core.calls, [], 'the core is never called');
+});
+
+test('DESIGN transfers its utility map and flattens the wasm greedy order', () => {
+  const core = new FakeCore();
+  const event = handleTask(
+    core,
+    request('DESIGN', { sceneKey: 'scene-key', candidateCount: 3, kappa: 1e5 }),
+  );
+
+  const { result, transfer } = asResult<{
+    utility: Float32Array;
+    greedyOrder: number[];
+  }>(event);
+  assert.equal(result.utility, core.designUtility, 'the map crosses by reference, not as JSON');
+  assert.deepEqual(transfer, [core.designUtility.buffer], 'the list names the map’s own buffer');
+  assert.deepEqual(result.greedyOrder, [1, 0, 2], 'the Uint32Array arrives as a plain order');
+  assert.ok(Array.isArray(result.greedyOrder), 'not a typed-array view');
+  assert.deepEqual(core.calls, ['design scene-key 3 100000']);
+});
+
+test('PSF transfers the response and its coverage rose', () => {
+  const core = new FakeCore();
+  const event = handleTask(core, request('PSF', { systemKey: 'scene', voxel: 12 }));
+
+  const { result, transfer } = asResult<{
+    psf: Float32Array;
+    coverage: Float32Array;
+  }>(event);
+  assert.equal(result.psf, core.psfMap, 'the psf is handed over, not rebuilt');
+  assert.equal(result.coverage, core.coverageRose, 'the rose is handed over too');
+  assert.deepEqual(
+    transfer,
+    [core.psfMap.buffer, core.coverageRose.buffer],
+    'both buffers travel, not copies',
+  );
+  assert.deepEqual(core.calls, ['psf scene 12']);
 });
 
 test('SPRT transfers the trace and reports the boundary it reached', () => {
