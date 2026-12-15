@@ -20,6 +20,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { paintRain, staticSegments } from './rain.ts';
 import type { RainGeometry } from './rain.ts';
+import { fallbackNotice } from './renderer.ts';
+import type { RendererKind } from './renderer.ts';
 
 export interface RainViewProps {
   /** Packed survivors, `stride` floats each; null before the task lands. */
@@ -34,6 +36,11 @@ export interface RainViewProps {
   ms: number;
   /** Scene geometry, so world metres map to voxels. */
   geometry: RainGeometry;
+  /**
+   * True when this panel is the fallback because no WebGPU/WebGL2 context was
+   * available, rather than the Suspense placeholder while the 3D chunk loads.
+   */
+  degraded?: boolean;
 }
 
 /** Frames to spread the reveal over: a second at 60 fps. */
@@ -54,6 +61,7 @@ export function RainView({
   survivors,
   ms,
   geometry,
+  degraded = false,
 }: RainViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [drawn, setDrawn] = useState(0);
@@ -135,6 +143,7 @@ export function RainView({
     [staticOnly, tracks, stride, geometry.width, geometry.height, geometry.h, geometry.origin],
   );
   const fraction = generated > 0 ? survivors / generated : 0;
+  const noticeKind: RendererKind | null = staticOnly ? 'static' : degraded ? 'canvas2d' : null;
   return (
     <figure className="rain">
       {staticOnly ? (
@@ -173,6 +182,16 @@ export function RainView({
           aria-label={`Muon rain: ${survivors} muons of ${generated} drawn reached a detector, ${drawn} of them drawn crossing the scene.`}
         />
       )}
+      {noticeKind && fallbackNotice(noticeKind) ? (
+        <p
+          className="renderer-banner"
+          data-testid="rain-fallback"
+          data-renderer-kind={noticeKind}
+          role="status"
+        >
+          {fallbackNotice(noticeKind)}
+        </p>
+      ) : null}
       <figcaption>
         {generated === 0
           ? 'Waiting for the muon sample…'
