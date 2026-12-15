@@ -10,6 +10,7 @@ import {
   logFraction,
   modelGlobalP,
   normalTail,
+  rosePoints,
   zFraction,
 } from './plot.ts';
 
@@ -128,6 +129,26 @@ test('the extrapolation is drawn only with an anchor, from that anchor to the ed
     points.every((point, index) => index === 0 || point.y <= points[index - 1]!.y),
     'p falls as the threshold rises',
   );
+});
+
+test('the coverage rose turns [az, zen, weight] triples into unit-disc spokes', () => {
+  const points = rosePoints(new Float32Array([0, 0.5, 0.25, Math.PI / 2, 0.1, 1]));
+  assert.equal(points.length, 2);
+  assert.equal(points[0]!.x, 0.25);
+  assert.ok(Math.abs(points[0]!.y) < 1e-6, 'azimuth zero points along +x');
+  assert.ok(Math.abs(points[1]!.x) < 1e-6, 'azimuth π/2 points along +y');
+  assert.ok(Math.abs(points[1]!.y - 1) < 1e-6, 'a full-weight bin reaches the rim');
+  assert.deepEqual(points[0]!.zen, 0.5, 'zenith crosses through for the caption');
+});
+
+test('a malformed rose triple is skipped and an overweight bin clamps to the disc', () => {
+  const points = rosePoints(
+    new Float32Array([Number.NaN, 0, 1, 0, 0, 0.5, 0, Number.POSITIVE_INFINITY, 0.2, 0, 0, 4]),
+  );
+  assert.equal(points.length, 2, 'only the two finite triples draw');
+  assert.equal(points[0]!.weight, 0.5);
+  assert.equal(points[1]!.weight, 1, 'a share above one is clamped to the rim');
+  assert.deepEqual(rosePoints(new Float32Array([1, 2])), [], 'an incomplete triple is not a bin');
 });
 
 test('a threshold is placed on the axis it belongs to, and clamped to it', () => {

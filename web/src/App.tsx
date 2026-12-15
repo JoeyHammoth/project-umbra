@@ -1,6 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { CharacteriseView } from './CharacteriseView';
 import { DensityView } from './DensityView';
+import { DetectView } from './DetectView';
+import { DesignView } from './DesignView';
+import { McmcCard } from './McmcCard';
 import { MuonFigure } from './MuonFigure';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
@@ -119,13 +123,6 @@ function midpoint(flat: Float32Array, axis: number): number {
   return (low + high) / 2;
 }
 
-/** Median and 16–84th percentile of a flattened `[min, max, …]` interval. */
-function flattenedInterval(flat: Float32Array, axis: number): string {
-  const low = flat[axis * 2] ?? Number.NaN;
-  const high = flat[axis * 2 + 1] ?? Number.NaN;
-  return `${((low + high) / 2).toFixed(2)} [${low.toFixed(2)}, ${high.toFixed(2)}]`;
-}
-
 /** A rate as `1.28e-3`, the way the campaign report quotes it. */
 function formatRate(rate: number): string {
   return rate.toExponential(2);
@@ -165,6 +162,8 @@ type BuildState =
   | { status: 'running' }
   | {
       status: 'ok';
+      /** The content key the worker holds the operator under. */
+      systemKey: string;
       rows: number;
       cols: number;
       /** Voxels per row, as the rasteriser laid them out. */
@@ -287,6 +286,16 @@ function describe(state: BuildState, cache: CacheKind | null): string {
   }
 }
 
+/** Which portfolio view the reader is looking at. */
+type ViewId = 'instrument' | 'detect' | 'design' | 'characterise';
+
+const VIEWS: ReadonlyArray<{ id: ViewId; label: string }> = [
+  { id: 'instrument', label: 'Instrument' },
+  { id: 'detect', label: 'Detect' },
+  { id: 'design', label: 'Design' },
+  { id: 'characterise', label: 'Characterise' },
+];
+
 /**
  * The landing page: five stages running for real, and the reconstruction drawn.
  *
@@ -317,6 +326,31 @@ export function App() {
   const [preview, setPreview] = useState<DensityPreview | null>(null);
   const [busy, setBusy] = useState(true);
   const [cache, setCache] = useState<CacheKind | null>(null);
+  const [view, setView] = useState<ViewId>('instrument');
+  // A9's placement over the scene's bottom-edge candidate ring: the reader picks
+  // how many candidates and the utility scale, and the task re-runs on the new
+  // content key. The defaults match the wasm façade's documented case.
+  const [designCandidates, setDesignCandidates] = useState(16);
+  const [designKappa, setDesignKappa] = useState(1e5);
+  const [design, setDesign] = useState<{
+    utility: Float32Array;
+    greedyOrder: number[];
+    candidates: number;
+    kappa: number;
+    ms: number;
+  } | null>(null);
+  const [designError, setDesignError] = useState<string | null>(null);
+  // A10's local response for one voxel. The starting voxel is the scan peak the
+  // browser check pins; the reader moves it by clicking the PSF grid or with the
+  // slider, which is the same control for a keyboard and a screen reader.
+  const [psfVoxel, setPsfVoxel] = useState(529);
+  const [psf, setPsf] = useState<{
+    psf: Float32Array;
+    coverage: Float32Array;
+    voxel: number;
+    ms: number;
+  } | null>(null);
+  const [psfError, setPsfError] = useState<string | null>(null);
   const [requested, setRequested] = useState(opening);
   const [exposure, setExposure] = useState(opening);
   const [leeToys, setLeeToys] = useState(LEE_TOYS);
@@ -665,6 +699,7 @@ export function App() {
           setSampled(sample);
           setState({
             status: 'ok',
+            systemKey: build.systemKey,
             rows: build.rows,
             cols: build.cols,
             grid: build.grid[0],
@@ -752,6 +787,84 @@ export function App() {
     // content key, so the bus answers from cache and only the toys are computed.
   }, [exposure, leeToys, scene, bootstrapReplicates, sampleRuns]);
 
+  // DESIGN and PSF are questions about the built operator rather than about the
+  // reconstruction, so they run when their view opens and re-run only when one
+  // of their own controls changes. Both are content addressed and cached.
+  const systemKey = state.status === 'ok' ? state.systemKey : null;
+  const cols = state.status === 'ok' ? state.cols : null;
+
+  useEffect(() => {
+    if (view !== 'design' || systemKey === null) return;
+    let live = true;
+    setDesignError(null);
+    void (async () => {
+      try {
+        const started = performance.now();
+        const { bus } = await compute();
+        const payload = {
+          sceneKey: systemKey,
+          candidateCount: designCandidates,
+          kappa: designKappa,
+        };
+        const outcome = await bus.submit({
+          id: crypto.randomUUID(),
+          kind: 'DESIGN',
+          key: await contentKey('DESIGN', payload),
+          priority: 1,
+          payload,
+        });
+        if (!live) return;
+        setDesign({
+          utility: outcome.utility as Float32Array,
+          greedyOrder: outcome.greedyOrder as number[],
+          candidates: designCandidates,
+          kappa: designKappa,
+          ms: performance.now() - started,
+        });
+      } catch (error) {
+        if (!live) return;
+        setDesignError(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [view, systemKey, designCandidates, designKappa, compute]);
+
+  useEffect(() => {
+    if (view !== 'characterise' || systemKey === null) return;
+    let live = true;
+    setPsfError(null);
+    void (async () => {
+      try {
+        const started = performance.now();
+        const { bus } = await compute();
+        const voxel = Math.min(Math.max(0, psfVoxel), Math.max(0, (cols ?? 1) - 1));
+        const payload = { systemKey, voxel };
+        const outcome = await bus.submit({
+          id: crypto.randomUUID(),
+          kind: 'PSF',
+          key: await contentKey('PSF', payload),
+          priority: 1,
+          payload,
+        });
+        if (!live) return;
+        setPsf({
+          psf: outcome.psf as Float32Array,
+          coverage: outcome.coverage as Float32Array,
+          voxel,
+          ms: performance.now() - started,
+        });
+      } catch (error) {
+        if (!live) return;
+        setPsfError(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [view, systemKey, psfVoxel, cols, compute]);
+
   const shown = state.status === 'ok' ? state : null;
   // While a chain is in flight the preview is the newest field there is, and
   // anything measured from the previous one is withheld rather than drawn beside
@@ -813,6 +926,21 @@ export function App() {
 
       <Observatory sceneJson={scene} exposure={exposure} onSceneChange={setScene} />
 
+      <nav className="portfolio-tabs" aria-label="Views">
+        {VIEWS.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            data-testid={`view-${entry.id}`}
+            aria-pressed={view === entry.id}
+            onClick={() => setView(entry.id)}
+          >
+            {entry.label}
+          </button>
+        ))}
+      </nav>
+
+      {view === 'instrument' ? (
       <section aria-labelledby="reconstruction">
         <h2 id="reconstruction">Reconstruction</h2>
         <DensityView
@@ -943,23 +1071,7 @@ export function App() {
             geometry={rainGeometry}
           />
         )}
-        {shown ? (
-          <p
-            className="detail"
-            data-testid="mcmc"
-            data-r-hat={shown.mcmc.rHat}
-            data-converged={shown.mcmc.converged}
-            data-ms={shown.mcmc.ms}
-          >
-            {shown.mcmc.converged
-              ? `A7 fits one axis-aligned ellipse to the same counts: centre x = ${flattenedInterval(shown.mcmc.centre, 0)} m, y = ${flattenedInterval(shown.mcmc.centre, 1)} m; semi-axes ${flattenedInterval(shown.mcmc.semi, 0)} m and ${flattenedInterval(shown.mcmc.semi, 1)} m (16–84th percentile, ${shown.mcmc.samples} samples). Split-R̂ = ${shown.mcmc.rHat.toFixed(2)}, τ = ${shown.mcmc.tau.toFixed(1)}, acceptance ${(shown.mcmc.acceptance * 100).toFixed(0)}%. The scene's void is a capsule, so this ellipse is an approximation rather than a reparameterisation; the out-of-plane parameters are fixed, because the built operator is a 2-D slice.`
-              : `A7's chain did not converge (split-R̂ = ${shown.mcmc.rHat.toFixed(2)}), so it reports no posterior rather than a wide interval from a chain that has not mixed.`}{' '}
-            {shown.mcmc.logBayesFactor === null
-              ? 'The no-void model is degenerate here, so no Bayes factor is quoted.'
-              : `ln BF against no void = ${shown.mcmc.logBayesFactor.toFixed(1)}. A Bayes factor compares the two models' predictive performance; it answers a different question from the scan's Z, and the two can disagree without either being wrong.`}{' '}
-            The posterior and its nested evidence took {Math.round(shown.mcmc.ms)} ms here, round trip.
-          </p>
-        ) : null}
+        {shown ? <McmcCard mcmc={shown.mcmc} /> : null}
         {shown ? (
           <p
             className="detail"
@@ -1099,6 +1211,53 @@ export function App() {
             : 'Recomputing at the new exposure…'}
         </p>
       </section>
+      ) : null}
+
+      {view === 'detect' ? (
+        <DetectView
+          claim={
+            shown
+              ? {
+                  peakZ: shown.lee.peakZ,
+                  globalPAtPeak: shown.lee.globalPAtPeak,
+                  intervalHalf: interval ? interval.half : null,
+                  toysAtOrAbovePeak: shown.lee.toysAtOrAbovePeak,
+                  toys: shown.lee.toys,
+                  zAt3Sigma: shown.lee.zAt3Sigma,
+                  toysAboveU0: shown.lee.toysAboveU0,
+                  meanEulerAtU0: shown.lee.meanEulerAtU0,
+                  eulerStderr: shown.lee.eulerStderr,
+                  maxToyZ: shown.lee.maxToyZ,
+                  curve: shown.lee.curve,
+                  u0: LEE_U0,
+                }
+              : null
+          }
+        />
+      ) : null}
+
+      {view === 'design' ? (
+        <DesignView
+          result={design}
+          candidates={designCandidates}
+          kappa={designKappa}
+          onCandidates={setDesignCandidates}
+          onKappa={setDesignKappa}
+          error={designError}
+        />
+      ) : null}
+
+      {view === 'characterise' ? (
+        <CharacteriseView
+          grid={shown?.grid ?? 1}
+          cols={shown?.cols ?? 1}
+          voxel={psfVoxel}
+          onVoxel={setPsfVoxel}
+          result={psf}
+          error={psfError}
+          mcmc={shown?.mcmc ?? null}
+        />
+      ) : null}
 
       <section aria-labelledby="compute">
         <h2 id="compute">Compute</h2>
@@ -1117,13 +1276,13 @@ export function App() {
       <section aria-labelledby="status">
         <h2 id="status">Pipeline</h2>
         <p>
-          The stages below share one protocol. Everything from{' '}
-          <code>BUILD_SYSTEM</code> to <code>SPRT</code> runs on this page;{' '}
-          <code>DESIGN</code>, <code>PSF</code> and <code>LOAD_TABLES</code> answer
-          with a coded “unimplemented” rather than a plausible number. Every
-          figure above is drawn from typed arrays the worker transferred: the
-          reconstruction, the scan's <code>Z</code> beside it, and the sequential
-          trace's ratio as one array.
+          The stages below share one protocol. Every stage runs on this page
+          except <code>LOAD_TABLES</code>, which answers with a coded
+          “unimplemented” rather than a plausible number: <code>DESIGN</code> and{' '}
+          <code>PSF</code> run in the Design and Characterise views. Every figure
+          above is drawn from typed arrays the worker transferred: the
+          reconstruction, the scan's <code>Z</code> beside it, the sequential
+          trace's ratio as one array, the utility map and the voxel response.
         </p>
         <ol className="stages">
           {PIPELINE_STAGES.map((stage) => (

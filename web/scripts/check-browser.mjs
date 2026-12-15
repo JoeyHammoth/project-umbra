@@ -1148,6 +1148,280 @@ async function main() {
       );
     }
 
+    // ---- Portfolio views: Detect, Design, Characterise (#190) ----
+    // Detect is the scan and the look-elsewhere calibration read as one claim:
+    // the local peak, the search-wide p and the extrapolated threshold must be
+    // the same numbers the scan and the toy count above produced.
+    await client.send('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="view-detect"]').click()`,
+      returnByValue: true,
+    });
+    const detectRead = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          const claim = document.querySelector('[data-testid="detect-claim"]');
+          const svg = document.querySelector('[data-testid="global-p"]');
+          if (claim && svg) {
+            const path = svg.querySelector('path.global-p-curve');
+            return {
+              found: true,
+              peakZ: Number(claim.dataset.peakZ),
+              globalP: Number(claim.dataset.globalP),
+              toys: Number(claim.dataset.toys),
+              z3: claim.dataset.z3sigma,
+              text: claim.textContent ?? '',
+              points: ((path?.getAttribute('d') ?? '').match(/[ML]/g) ?? []).length,
+              label: svg.getAttribute('aria-label') ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { found: false };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const detect = detectRead.result?.result?.value;
+    if (!detect?.found) {
+      throw new Error('the Detect view has no claim\n' + diagnostics(client, logLines));
+    }
+    if (Math.abs(detect.peakZ - observed.peakZ) > 0.005) {
+      throw new Error(
+        `the Detect view claims a ${detect.peakZ.toFixed(2)}σ peak, but the scan reported ${observed.peakZ}σ`,
+      );
+    }
+    if (!(detect.globalP > 0 && detect.globalP <= 1)) {
+      throw new Error(`the Detect view reports a global p of ${String(detect.globalP)}`);
+    }
+    if (detect.toys !== 50) {
+      throw new Error(`the Detect claim was built from ${detect.toys} toys, not the 50 on screen`);
+    }
+    if (!detect.text.includes('global') || !detect.text.includes('one claim')) {
+      throw new Error(`the Detect claim does not read as one statement: ${detect.text.slice(0, 200)}`);
+    }
+    if (detect.points !== 121) {
+      throw new Error(`the Detect curve has ${detect.points} points, not the 121 samples`);
+    }
+    if (!detect.label.includes('50 background-only toys')) {
+      throw new Error(`the Detect curve is not tied to the 50 toys: ${detect.label}`);
+    }
+
+    // Design is A9's utility map: the controls must re-run the task on a new
+    // candidate count, not merely relabel the chart. The SVG's bar count, its
+    // greedy order length and its utility sum all move.
+    await client.send('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="view-design"]').click()`,
+      returnByValue: true,
+    });
+    const firstDesign = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const svg = document.querySelector('[data-testid="design-map"]');
+          if (svg && svg.dataset.candidates === '16') {
+            return {
+              found: true,
+              candidates: Number(svg.dataset.candidates),
+              order: (svg.dataset.order ?? '').split(',').filter(Boolean),
+              bars: svg.querySelectorAll('rect.design-bar').length,
+              sum: Number(svg.dataset.utilitySum),
+              best: Number(svg.dataset.best),
+              caption: svg.closest('figure')?.textContent ?? '',
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { found: false, error: document.querySelector('[data-testid="design-error"]')?.textContent ?? '' };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const designBefore = firstDesign.result?.result?.value;
+    if (!designBefore?.found) {
+      throw new Error(
+        `the Design view never produced 16 candidates (${String(designBefore?.error)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (designBefore.bars !== 16 || designBefore.order.length !== 16) {
+      throw new Error(
+        `the Design map has ${designBefore.bars} bars and ${designBefore.order.length} greedy entries for 16 candidates`,
+      );
+    }
+    if (!(designBefore.sum > 0) || !Number.isFinite(designBefore.sum)) {
+      throw new Error(`the Design utility sum is ${String(designBefore.sum)}`);
+    }
+    if (!designBefore.caption.includes('greedy order')) {
+      throw new Error(`the Design view does not state its order: ${designBefore.caption.slice(0, 160)}`);
+    }
+    const redesigned = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const select = document.querySelector('[data-testid="design-candidates"]');
+        if (!select) return { found: false };
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(select, '12');
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const svg = document.querySelector('[data-testid="design-map"]');
+          if (svg && svg.dataset.candidates === '12') {
+            return {
+              found: true,
+              candidates: Number(svg.dataset.candidates),
+              order: (svg.dataset.order ?? '').split(',').filter(Boolean),
+              bars: svg.querySelectorAll('rect.design-bar').length,
+              sum: Number(svg.dataset.utilitySum),
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { found: false, error: document.querySelector('[data-testid="design-error"]')?.textContent ?? '' };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const designAfter = redesigned.result?.result?.value;
+    if (!designAfter?.found) {
+      throw new Error(
+        `changing the candidate count never produced 12 candidates (${String(designAfter?.error)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (designAfter.bars !== 12 || designAfter.order.length !== 12) {
+      throw new Error(
+        `the Design map re-ran with ${designAfter.bars} bars and ${designAfter.order.length} greedy entries, not 12`,
+      );
+    }
+    if (designAfter.sum === designBefore.sum) {
+      throw new Error('changing the candidate count left the utility sum identical');
+    }
+
+    // Characterise is A10's local PSF and its coverage rose, plus A7's posterior
+    // card. The voxel slider must recompute the response: the canvas and its
+    // peak index both have to move, and the rose must arrive as spokes.
+    await client.send('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="view-characterise"]').click()`,
+      returnByValue: true,
+    });
+    const firstP = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const canvas = document.querySelector('canvas[data-testid="psf"]');
+          const rose = document.querySelector('[data-testid="coverage-rose"]');
+          const card = document.querySelector('[data-testid="mcmc"]');
+          if (canvas && canvas.dataset.voxel === '529' && rose && card) {
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let lit = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+              if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 0) lit += 1;
+            }
+            return {
+              found: true,
+              width: canvas.width,
+              height: canvas.height,
+              voxel: Number(canvas.dataset.voxel),
+              peak: Number(canvas.dataset.peakIndex),
+              lit,
+              roseBins: Number(rose.dataset.bins),
+              spokes: rose.querySelectorAll('line.rose-spoke').length,
+              mcmc: card.dataset.converged,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { found: false, error: document.querySelector('[data-testid="psf-error"]')?.textContent ?? '' };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const psfBefore = firstP.result?.result?.value;
+    if (!psfBefore?.found) {
+      throw new Error(
+        `the Characterise view never produced the PSF for voxel 529 (${String(psfBefore?.error)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (psfBefore.width !== 32 || psfBefore.height !== 32) {
+      throw new Error(`the PSF canvas is ${psfBefore.width} x ${psfBefore.height}, not 32 x 32`);
+    }
+    if (!(psfBefore.lit > 0)) {
+      throw new Error('the PSF canvas painted no voxel');
+    }
+    if (psfBefore.peak !== 529) {
+      throw new Error(`the PSF for voxel 529 peaks at voxel ${psfBefore.peak}, not its own voxel`);
+    }
+    if (!(psfBefore.roseBins > 0) || psfBefore.spokes !== psfBefore.roseBins) {
+      throw new Error(
+        `the coverage rose has ${psfBefore.spokes} spokes for ${psfBefore.roseBins} bins`,
+      );
+    }
+    if (psfBefore.mcmc !== 'true') {
+      throw new Error(`the Characterise view's MCMC card reports converged=${String(psfBefore.mcmc)}`);
+    }
+    const secondP = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        const slider = document.querySelector('[data-testid="psf-voxel"]');
+        if (!slider) return { found: false };
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(slider, '527');
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const canvas = document.querySelector('canvas[data-testid="psf"]');
+          const rose = document.querySelector('[data-testid="coverage-rose"]');
+          if (canvas && canvas.dataset.voxel === '527' && rose?.dataset.voxel === '527') {
+            const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            let lit = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+              if (pixels[i] + pixels[i + 1] + pixels[i + 2] > 0) lit += 1;
+            }
+            return {
+              found: true,
+              voxel: Number(canvas.dataset.voxel),
+              peak: Number(canvas.dataset.peakIndex),
+              lit,
+              roseBins: Number(rose.dataset.bins),
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { found: false, error: document.querySelector('[data-testid="psf-error"]')?.textContent ?? '' };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const psfAfter = secondP.result?.result?.value;
+    if (!psfAfter?.found) {
+      throw new Error(
+        `moving the voxel slider never produced the PSF for 527 (${String(psfAfter?.error)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (psfAfter.peak !== 527) {
+      throw new Error(`the PSF for voxel 527 peaks at voxel ${psfAfter.peak}, not its own voxel`);
+    }
+    if (!(psfAfter.lit > 0) || (psfAfter.lit === psfBefore.lit && psfAfter.peak === psfBefore.peak)) {
+      throw new Error('moving the voxel slider did not change the PSF canvas');
+    }
+
+    // Back to the instrument view: the keyboard path and the exposure slider
+    // below are the default view's controls.
+    await client.send('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="view-instrument"]').click()`,
+      returnByValue: true,
+    });
+    const backToLab = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          if (document.querySelector('select[data-testid="toys"]')) return true;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return false;
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (!backToLab.result?.result?.value) {
+      throw new Error('the Instrument view did not come back');
+    }
+
     // The Observatory is a control, not a diagram. The slider is the path a
     // keyboard and a screen reader use, so it is the path this check drives:
     // the schematic must move, the redraw must be measured and inside 100 ms,
@@ -1780,7 +2054,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
