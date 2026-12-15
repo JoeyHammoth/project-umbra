@@ -22,6 +22,8 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 
 import type { RainGeometry } from './rain.ts';
+import { fallbackNotice } from './renderer.ts';
+import type { RendererKind } from './renderer.ts';
 
 export interface Rain3DProps {
   /** Packed survivors, `stride` floats each: detector, origin, direction, energy, opacity. */
@@ -54,6 +56,61 @@ const PERF_FRAMES = 180;
 
 /** Metres of track drawn either side of the origin, so a segment crosses the view. */
 const SPAN_M = 9;
+
+/** The slice of a renderer this stage needs, so WebGPU and WebGL2 share a path. */
+interface StageRenderer {
+  domElement: HTMLCanvasElement;
+  setPixelRatio(ratio: number): void;
+  setSize(width: number, height: number): void;
+  setClearColor(colour: number, alpha: number): void;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
+/**
+ * Builds the best renderer this browser can run: WebGPU when an adapter is
+ * offered, otherwise WebGL2. A WebGPU initialisation failure falls through to
+ * WebGL2 rather than leaving the panel blank, because no feature depends on
+ * WebGPU being everywhere.
+ */
+async function createStage(): Promise<{
+  renderer: StageRenderer;
+  kind: RendererKind;
+  name: string;
+} | null> {
+  try {
+    const gpu = (navigator as unknown as {
+      gpu?: { requestAdapter?: () => Promise<unknown | null> };
+    }).gpu;
+    const adapter = gpu?.requestAdapter ? await gpu.requestAdapter() : null;
+    if (adapter) {
+      const { WebGPURenderer } = await import('three/webgpu');
+      const renderer = new WebGPURenderer({ antialias: false });
+      await renderer.init();
+      return {
+        renderer: renderer as unknown as StageRenderer,
+        kind: 'webgpu',
+        name: 'WebGPU',
+      };
+    }
+  } catch {
+    // WebGPU is optional; fall through to WebGL2.
+  }
+  try {
+    const renderer = new THREE.WebGLRenderer({ antialias: false });
+    const gl = renderer.getContext();
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      renderer,
+      kind: 'webgl2',
+      name: info
+        ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+        : 'WebGL (name withheld)',
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** Whether the reader asked for less motion. */
 function prefersReducedMotion(): boolean {
@@ -120,6 +177,7 @@ export default function Rain3D({
   const [frames, setFrames] = useState(0);
   const [complete, setComplete] = useState(false);
   const [rendererName, setRendererName] = useState('');
+  const [rendererKind, setRendererKind] = useState<RendererKind | null>(null);
   const [perf, setPerf] = useState<Perf | null>(null);
 
   useEffect(() => {
@@ -132,38 +190,40 @@ export default function Rain3D({
     setFrames(0);
     setComplete(false);
     setPerf(null);
+    setRendererKind(null);
 
-    const view = Math.max(geometry.width, geometry.height) * geometry.h;
-    const half = view / 2 + 1;
-    const camera = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 100);
-    camera.position.set(0, 0, 10);
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: false });
-    } catch {
-      // No WebGL after all: the caller's capability probe said there was, but a
-      // context can still refuse. The 2D panel is the fallback, and saying so
-      // beats a blank rectangle.
-      setComplete(true);
-      setRendererName('unavailable');
-      return;
-    }
-    renderer.setPixelRatio(1);
-    renderer.setSize(
-      Math.max(1, element.clientWidth || 480),
-      Math.max(1, element.clientHeight || 240),
-    );
-    renderer.setClearColor(0x0b0f14, 1);
-    element.appendChild(renderer.domElement);
-    const gl = renderer.getContext();
-    const info = gl.getExtension('WEBGL_debug_renderer_info');
-    setRendererName(
-      info
-        ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
-        : 'WebGL (name withheld)',
-    );
+    let running = true;
+    let teardown: () => void = () => {};
 
-    const scene = new THREE.Scene();
+    void (async () => {
+      const stage = await createStage();
+      if (!running) {
+        stage?.renderer.dispose();
+        return;
+      }
+      if (!stage) {
+        // No WebGL after all: the caller's capability probe said there was, but a
+        // context can still refuse. Complete without a picture rather than hang.
+        setComplete(true);
+        setRendererName('unavailable');
+        return;
+      }
+      const { renderer, kind, name } = stage;
+      setRendererKind(kind);
+      setRendererName(name);
+      const view = Math.max(geometry.width, geometry.height) * geometry.h;
+      const half = view / 2 + 1;
+      const camera = new THREE.OrthographicCamera(-half, half, half, -half, 0.1, 100);
+      camera.position.set(0, 0, 10);
+      renderer.setPixelRatio(1);
+      renderer.setSize(
+        Math.max(1, element.clientWidth || 480),
+        Math.max(1, element.clientHeight || 240),
+      );
+      renderer.setClearColor(0x0b0f14, 1);
+      element.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
     // The slice is z = 0: one segment per survivor, both ends in the plane the
     // operator was built on, so a track cannot claim a depth the data lacks.
     const positions = new Float32Array(count * 6);
@@ -218,86 +278,87 @@ export default function Rain3D({
       renderer.render(scene, camera);
     };
 
-    const dispose = () => {
-      lineGeometry.dispose();
-      material.dispose();
-      renderer.dispose();
-      renderer.domElement.remove();
-    };
+      const dispose = () => {
+        lineGeometry.dispose();
+        material.dispose();
+        renderer.dispose();
+        renderer.domElement.remove();
+      };
+      teardown = dispose;
 
-    if (prefersReducedMotion() || count === 0) {
-      const started = performance.now();
-      lineGeometry.setDrawRange(0, total);
-      renderer.render(scene, camera);
-      setFrameMs(performance.now() - started);
-      setFrames(1);
-      setDrawn(count);
-      setComplete(true);
-      return dispose;
-    }
-
-    let running = true;
-    let frame = 0;
-    let last: number | null = null;
-    const timings: number[] = [];
-    const intervals: number[] = [];
-    const step = () => {
-      if (!running) return;
-      const started = performance.now();
-      if (last !== null) intervals.push(started - last);
-      last = started;
-      frame += 1;
-      show(frame / FRAMES);
-      // The paint, not the frame: `performance.now` around the draw is what
-      // scales with the sample, while the gap between callbacks is the tab's
-      // cadence and says nothing about this renderer.
-      timings.push(performance.now() - started);
-      setFrames(frame);
-      setDrawn(Math.round(count * Math.min(1, frame / FRAMES)));
-      if (frame >= FRAMES) {
-        setFrameMs(median(timings));
-        setIntervalMs(median(intervals));
+      if (prefersReducedMotion() || count === 0) {
+        const started = performance.now();
+        lineGeometry.setDrawRange(0, total);
+        renderer.render(scene, camera);
+        setFrameMs(performance.now() - started);
+        setFrames(1);
         setDrawn(count);
         setComplete(true);
-        // The device recorder, only when the address asked for it. It draws the
-        // finished picture again for a while: no new geometry, no new samples,
-        // just the frame cost of the renderer that is already there, which is
-        // what a frame rate is made of.
-        if (perfRequested()) {
-          let previous: number | null = null;
-          let extra = 0;
-          const paint: number[] = [];
-          const gaps: number[] = [];
-          const bench = () => {
-            if (!running) return;
-            const began = performance.now();
-            if (previous !== null) gaps.push(began - previous);
-            previous = began;
-            renderer.render(scene, camera);
-            paint.push(performance.now() - began);
-            extra += 1;
-            if (extra >= PERF_FRAMES) {
-              const paint50 = percentile(paint, 0.5);
-              const paint95 = percentile(paint, 0.95);
-              const gap50 = percentile(gaps, 0.5);
-              const gap95 = percentile(gaps, 0.95);
-              if (paint50 !== null && paint95 !== null && gap50 !== null && gap95 !== null) {
-                setPerf({ frames: extra, paint50, paint95, gap50, gap95 });
-              }
-              return;
-            }
-            requestAnimationFrame(bench);
-          };
-          requestAnimationFrame(bench);
-        }
         return;
       }
+
+      let frame = 0;
+      let last: number | null = null;
+      const timings: number[] = [];
+      const intervals: number[] = [];
+      const step = () => {
+        if (!running) return;
+        const started = performance.now();
+        if (last !== null) intervals.push(started - last);
+        last = started;
+        frame += 1;
+        show(frame / FRAMES);
+        // The paint, not the frame: `performance.now` around the draw is what
+        // scales with the sample, while the gap between callbacks is the tab's
+        // cadence and says nothing about this renderer.
+        timings.push(performance.now() - started);
+        setFrames(frame);
+        setDrawn(Math.round(count * Math.min(1, frame / FRAMES)));
+        if (frame >= FRAMES) {
+          setFrameMs(median(timings));
+          setIntervalMs(median(intervals));
+          setDrawn(count);
+          setComplete(true);
+          // The device recorder, only when the address asked for it. It draws the
+          // finished picture again for a while: no new geometry, no new samples,
+          // just the frame cost of the renderer that is already there, which is
+          // what a frame rate is made of.
+          if (perfRequested()) {
+            let previous: number | null = null;
+            let extra = 0;
+            const paint: number[] = [];
+            const gaps: number[] = [];
+            const bench = () => {
+              if (!running) return;
+              const began = performance.now();
+              if (previous !== null) gaps.push(began - previous);
+              previous = began;
+              renderer.render(scene, camera);
+              paint.push(performance.now() - began);
+              extra += 1;
+              if (extra >= PERF_FRAMES) {
+                const paint50 = percentile(paint, 0.5);
+                const paint95 = percentile(paint, 0.95);
+                const gap50 = percentile(gaps, 0.5);
+                const gap95 = percentile(gaps, 0.95);
+                if (paint50 !== null && paint95 !== null && gap50 !== null && gap95 !== null) {
+                  setPerf({ frames: extra, paint50, paint95, gap50, gap95 });
+                }
+                return;
+              }
+              requestAnimationFrame(bench);
+            };
+            requestAnimationFrame(bench);
+          }
+          return;
+        }
+        requestAnimationFrame(step);
+      };
       requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+    })();
     return () => {
       running = false;
-      dispose();
+      teardown();
     };
   }, [tracks, stride, geometry.width, geometry.height, geometry.h]);
 
@@ -314,13 +375,24 @@ export default function Rain3D({
         data-frame-ms={frameMs ?? ''}
         data-interval-ms={intervalMs ?? ''}
         data-renderer={rendererName}
+        data-renderer-kind={rendererKind ?? ''}
         data-complete={complete}
         data-perf-frames={perf?.frames ?? ''}
         data-perf-p50={perf?.paint50 ?? ''}
         data-perf-p95={perf?.paint95 ?? ''}
         role="img"
         aria-label={`Muon rain in 3D: ${survivors} muons of ${generated} reached a detector, ${drawn} tracks drawn as line segments in one buffer.`}
-      />
+            />
+      {rendererKind && fallbackNotice(rendererKind) ? (
+        <p
+          className="renderer-banner"
+          data-testid="rain-fallback"
+          data-renderer-kind={rendererKind}
+          role="status"
+        >
+          {fallbackNotice(rendererKind)}
+        </p>
+      ) : null}
       <figcaption>
         {generated === 0
           ? 'Waiting for the muon sample…'

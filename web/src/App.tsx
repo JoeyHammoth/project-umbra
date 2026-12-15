@@ -1081,6 +1081,7 @@ export function App() {
             survivors={shown?.rain.survivors ?? 0}
             ms={shown?.rain.ms ?? 0}
             geometry={rainGeometry}
+            degraded={!webgl}
           />
         )}
         {shown ? <McmcCard mcmc={shown.mcmc} /> : null}

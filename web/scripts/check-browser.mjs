@@ -273,6 +273,13 @@ async function main() {
     await client.open;
     await client.send('Runtime.enable');
     await client.send('Page.enable');
+    // Headless Chrome exposes no WebGPU adapter, but the normal run should prove
+    // the WebGL2 rung deliberately instead of depending on the runner's GPU:
+    // WebGPU is forced unavailable so the banner and the WebGL2 path are tested
+    // everywhere, then the WebGL2 rung is refused to test 2D and static.
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => { try { Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true }); } catch {} })();`,
+    });
     await client.send('Page.navigate', { url });
 
     const expression =
@@ -755,12 +762,17 @@ async function main() {
     // than asserting on a half-drawn frame.
     const rain = await client.send('Runtime.evaluate', {
       expression: `(async () => {
+        const banner = () => {
+          const node = document.querySelector('[data-testid="rain-fallback"]');
+          return node ? { kind: node.dataset.rendererKind, text: node.textContent ?? '' } : null;
+        };
         const host = document.querySelector('[data-testid="rain3d"]');
         if (host) {
           for (let attempt = 0; attempt < 150; attempt += 1) {
             if (host.dataset.complete === 'true') break;
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
+          const bannerInfo = banner();
           const canvas = host.querySelector('canvas');
           const context = canvas?.getContext('webgl2');
           return {
@@ -774,6 +786,8 @@ async function main() {
             intervalMs:
               host.dataset.intervalMs === '' ? null : Number(host.dataset.intervalMs),
             renderer: host.dataset.renderer,
+            rendererKind: host.dataset.rendererKind ?? '',
+            banner: bannerInfo,
             width: canvas?.width ?? 0,
             loss: context ? context.isContextLost() : true,
           };
@@ -787,6 +801,7 @@ async function main() {
         const complete = canvas.dataset.complete === 'true';
         const frameMs = canvas.dataset.frameMs === '' ? null : Number(canvas.dataset.frameMs);
         const frames = Number(canvas.dataset.frames);
+        const bannerInfo = banner();
         const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
         let lit = 0;
         for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
@@ -801,6 +816,8 @@ async function main() {
           complete,
           frameMs,
           frames,
+          rendererKind: bannerInfo?.kind ?? '',
+          banner: bannerInfo,
         };
       })()`,
       awaitPromise: true,
@@ -826,6 +843,20 @@ async function main() {
       if (drew.loss) {
         throw new Error('the WebGL context was lost before the reveal finished');
       }
+      if (drew.rendererKind !== 'webgl2') {
+        throw new Error(
+          `the 3D stage reports renderer ${String(drew.rendererKind)}, not the WebGL2 fallback`,
+        );
+      }
+      if (
+        !drew.banner ||
+        drew.banner.kind !== 'webgl2' ||
+        !drew.banner.text.includes('WebGL2 fallback')
+      ) {
+        throw new Error(
+          `the WebGL2 fallback banner is missing or wrong: ${JSON.stringify(drew.banner)}`,
+        );
+      }
       if (!(drew.drawn > 100)) {
         throw new Error(`the 3D view drew ${String(drew.drawn)} of ${drew.survivors} tracks`);
       }
@@ -849,6 +880,15 @@ async function main() {
       }
       if (!(drew.lit > 0)) {
         throw new Error('the rain canvas never painted a track');
+      }
+      if (
+        !drew.banner ||
+        drew.banner.kind !== 'canvas2d' ||
+        !drew.banner.text.includes('2D pixels')
+      ) {
+        throw new Error(
+          `the 2D fallback banner is missing or wrong: ${JSON.stringify(drew.banner)}`,
+        );
       }
       if (!(drew.frameMs < 16.7)) {
         throw new Error(
@@ -2073,6 +2113,10 @@ async function main() {
         for (let attempt = 0; attempt < 400; attempt += 1) {
           const canvas = document.querySelector('canvas[data-testid="rain"]');
           if (canvas && canvas.dataset.complete === 'true' && Number(canvas.dataset.drawn) > 0) {
+            const node = document.querySelector('[data-testid="rain-fallback"]');
+            const bannerInfo = node
+              ? { kind: node.dataset.rendererKind, text: node.textContent ?? '' }
+              : null;
             const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
             let lit = 0;
             for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 3] > 0) lit += 1;
@@ -2084,6 +2128,7 @@ async function main() {
               lit,
               width: canvas.width,
               height: canvas.height,
+              banner: bannerInfo,
             };
           }
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -2122,6 +2167,15 @@ async function main() {
         `the fallback drew ${String(fallback.drawn)} of ${String(fallback.survivors)} tracks`,
       );
     }
+    if (
+      !fallback.banner ||
+      fallback.banner.kind !== 'canvas2d' ||
+      !fallback.banner.text.includes('2D pixels')
+    ) {
+      throw new Error(
+        `the 2D fallback banner is missing or wrong: ${JSON.stringify(fallback.banner)}`,
+      );
+    }
 
     // The last rung of the chain: no WebGL, and no 2D context for the rain
     // canvas either. The sample is drawn once as static SVG segments, which is
@@ -2146,12 +2200,17 @@ async function main() {
         for (let attempt = 0; attempt < 400; attempt += 1) {
           const node = document.querySelector('[data-testid="rain-static"]');
           if (node && Number(node.dataset.tracks) > 0) {
+            const bannerNode = document.querySelector('[data-testid="rain-fallback"]');
+            const bannerInfo = bannerNode
+              ? { kind: bannerNode.dataset.rendererKind, text: bannerNode.textContent ?? '' }
+              : null;
             return {
               found: true,
               tracks: Number(node.dataset.tracks),
               lines: node.querySelectorAll('line').length,
               geometry: Boolean(document.querySelector('[data-testid="rain3d"]')),
               canvas: Boolean(document.querySelector('canvas[data-testid="rain"]')),
+              banner: bannerInfo,
             };
           }
           await new Promise((resolve) => setTimeout(resolve, 100));
@@ -2186,9 +2245,18 @@ async function main() {
         )} lines`,
       );
     }
+    if (
+      !lastResort.banner ||
+      lastResort.banner.kind !== 'static' ||
+      !lastResort.banner.text.includes('static lines')
+    ) {
+      throw new Error(
+        `the static fallback banner is missing or wrong: ${JSON.stringify(lastResort.banner)}`,
+      );
+    }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins] [posterior ${posteriorDrawn.variables} params, ${posteriorDrawn.cornerSamples} draws, ${posteriorDrawn.circles} points, maps ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} lit, distinct] [wasm ${loadedModule.module}]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins] [posterior ${posteriorDrawn.variables} params, ${posteriorDrawn.cornerSamples} draws, ${posteriorDrawn.circles} points, maps ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} lit, distinct] [wasm ${loadedModule.module}] [renderers WebGL2 fallback → 2D → static, banners pinned]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,
