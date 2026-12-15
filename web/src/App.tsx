@@ -7,6 +7,7 @@ import { DesignView } from './DesignView';
 import { McmcCard } from './McmcCard';
 import { MuonFigure } from './MuonFigure';
 import { Observatory } from './Observatory';
+import { PosteriorView } from './PosteriorView';
 import { RainView } from './RainView';
 import { ThemeToggle } from './ThemeToggle';
 import { Timeline } from './Timeline';
@@ -110,6 +111,8 @@ const POSTERIOR_CHAIN = { steps: 6000, leapfrogs: 12, warmup: 1000, thin: 3 } as
  */
 type SampledMap = {
   sigma: Float32Array;
+  lower: Float32Array;
+  upper: Float32Array;
   frozen: number;
   samples: number;
   seconds: number;
@@ -193,6 +196,8 @@ type BuildState =
       mcmc: {
         centre: Float32Array;
         semi: Float32Array;
+        /** Raw post-burn-in draws, nine floats each: centre, semi-axes, angles. */
+        chain: Float32Array;
         rHat: number;
         tau: number;
         acceptance: number;
@@ -287,13 +292,14 @@ function describe(state: BuildState, cache: CacheKind | null): string {
 }
 
 /** Which portfolio view the reader is looking at. */
-type ViewId = 'instrument' | 'detect' | 'design' | 'characterise';
+type ViewId = 'instrument' | 'detect' | 'design' | 'characterise' | 'posterior';
 
 const VIEWS: ReadonlyArray<{ id: ViewId; label: string }> = [
   { id: 'instrument', label: 'Instrument' },
   { id: 'detect', label: 'Detect' },
   { id: 'design', label: 'Design' },
   { id: 'characterise', label: 'Characterise' },
+  { id: 'posterior', label: 'Posterior' },
 ];
 
 /**
@@ -593,6 +599,8 @@ export function App() {
             });
             sample = {
               sigma: posterior.sigma as Float32Array,
+              lower: posterior.lower as Float32Array,
+              upper: posterior.upper as Float32Array,
               frozen: posterior.frozen as number,
               samples: posterior.samples as number,
               seconds: (performance.now() - started) / 1000,
@@ -722,6 +730,7 @@ export function App() {
             mcmc: {
               centre: mcmc.centre as Float32Array,
               semi: mcmc.semi as Float32Array,
+              chain: mcmc.samples as Float32Array,
               rHat: mcmc.rHat as number,
               tau: mcmc.tau as number,
               acceptance: mcmc.acceptance as number,
@@ -1256,6 +1265,28 @@ export function App() {
           result={psf}
           error={psfError}
           mcmc={shown?.mcmc ?? null}
+        />
+      ) : null}
+
+      {view === 'posterior' ? (
+        <PosteriorView
+          grid={shown?.grid ?? 1}
+          chain={shown?.mcmc.chain ?? null}
+          converged={shown?.mcmc.converged ?? false}
+          maps={
+            sampled
+              ? {
+                  sigma: sampled.sigma,
+                  lower: sampled.lower,
+                  upper: sampled.upper,
+                  frozen: sampled.frozen,
+                  samples: sampled.samples,
+                  seconds: sampled.seconds,
+                  reused: sampled.reused,
+                }
+              : null
+          }
+          onSample={() => setSampleRuns((runs) => runs + 1)}
         />
       ) : null}
 
