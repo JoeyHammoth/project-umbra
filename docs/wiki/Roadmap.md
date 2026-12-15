@@ -25,8 +25,7 @@ the volume, and A7, A9 and A10 are ticked in the roadmap. M5 (web experience) an
 M6 (hardening) are in progress — the app you can open today is the M5 deliverable
 in progress. Open M5 items are SIMD/non-SIMD module selection, the
 Detect/Design/Characterise views, the corner plot and posterior volume, and
-WebGPU degraded mode. Open M6 items are the Lighthouse 100/100 gate and benchmark
-regression thresholds.
+WebGPU degraded mode. The open M6 item is benchmark regression thresholds.
 
 ## Dependencies, in words
 
