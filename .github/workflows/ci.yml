@@ -173,6 +173,27 @@ jobs:
           RUNNER_NAME: ${{ runner.name }}
         run: npm run check:browser
 
+      # M6's accessibility gate: Lighthouse 100/100 on the shipped build with no
+      # failing automated audit. It serves the `dist/` the steps above produced,
+      # so the audited bytes are the ones a visitor gets; `lighthouse@12` is run
+      # through npx rather than added as a dependency of the site.
+      - name: Accessibility (Lighthouse)
+        run: |
+          set -euo pipefail
+          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort --bypass-lock &
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/project-umbra/ >/dev/null; then break; fi
+            if [ "$attempt" = 30 ]; then echo "preview server did not start" >&2; exit 1; fi
+            sleep 1
+          done
+          npx --yes lighthouse@12 http://127.0.0.1:4173/project-umbra/ \
+            --only-categories=accessibility \
+            --output=json \
+            --output-path="$RUNNER_TEMP/lighthouse-accessibility.json" \
+            --chrome-flags="--headless=new --no-sandbox" \
+            --quiet
+          node scripts/check-a11y.mjs "$RUNNER_TEMP/lighthouse-accessibility.json"
+
       # #23's device criterion is a frame rate on real hardware, which headless
       # software rendering cannot answer. What this step can do is keep the
       # number on a runner from disappearing into a log: every run appends its
