@@ -158,3 +158,39 @@ export function zFraction(z: number, stop = Z_AXIS): number {
   if (!Number.isFinite(z) || !(stop > 0)) return 0;
   return Math.min(1, Math.max(0, z / stop));
 }
+
+/** One incident direction on the coverage rose. */
+export interface RosePoint {
+  /** Azimuth in radians, the angle the spoke points at. */
+  az: number;
+  /** Zenith in radians, the angle from the detector normal. */
+  zen: number;
+  /** Share of the rays that touch the voxel, 0 to 1. */
+  weight: number;
+  /** Spoke end on the unit disc: `weight·cos(az)`, `weight·sin(az)`. */
+  x: number;
+  y: number;
+}
+
+/**
+ * The coverage rose as points, from the flat `[az, zen, weight]` triples
+ * `umbra_vis::coverage_rose` packs.
+ *
+ * Angle is the ray's azimuth and radius is the bin's weight, the classic rose
+ * convention: a direction the voxel sees a lot of is a long spoke. A triple
+ * that is not a finite number is skipped rather than drawn at the origin, and
+ * a weight outside 0–1 is clamped to the disc, so one malformed value cannot
+ * throw the drawing off the plot.
+ */
+export function rosePoints(values: ArrayLike<number>): RosePoint[] {
+  const points: RosePoint[] = [];
+  for (let index = 0; index + 2 < values.length; index += 3) {
+    const az = values[index] ?? Number.NaN;
+    const zen = values[index + 1] ?? Number.NaN;
+    const raw = values[index + 2] ?? Number.NaN;
+    if (!Number.isFinite(az) || !Number.isFinite(zen) || !Number.isFinite(raw)) continue;
+    const weight = Math.min(1, Math.max(0, raw));
+    points.push({ az, zen, weight, x: weight * Math.cos(az), y: weight * Math.sin(az) });
+  }
+  return points;
+}

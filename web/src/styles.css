@@ -1003,3 +1003,143 @@ code {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---- Portfolio views: Instrument, Detect, Design, Characterise ---- */
+
+.portfolio-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+}
+
+.portfolio-tabs button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklab, var(--panel) 75%, transparent);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.portfolio-tabs button:hover,
+.portfolio-tabs button:focus-visible {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.portfolio-tabs button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: color-mix(in oklab, var(--accent) 16%, var(--panel));
+}
+
+/* The instrument panels keep the dark plot surface in both themes. */
+.design-figure,
+.psf-figure,
+.design-map {
+  margin: 1rem 0 0;
+}
+
+.design-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.design-control,
+.psf-voxel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.design-control select {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--plot-bg);
+  color: var(--ink);
+  font: inherit;
+}
+
+.psf-voxel input[type='range'] {
+  flex: 1 1 12rem;
+  accent-color: var(--accent);
+}
+
+.characterise-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.design-figure svg,
+.psf-figure svg,
+.psf-figure canvas {
+  display: block;
+  background: var(--plot-bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+}
+
+.psf-figure canvas {
+  width: 100%;
+  max-width: 20rem;
+  height: auto;
+  image-rendering: pixelated;
+  cursor: crosshair;
+}
+
+.design-baseline {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.design-bar {
+  fill: var(--accent);
+  fill-opacity: 0.55;
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.design-rank,
+.design-index,
+.design-figure text {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.design-rank {
+  fill: var(--accent);
+}
+
+.rose-ring,
+.rose-axis {
+  fill: none;
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.rose-spoke {
+  stroke: var(--accent-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@media (max-width: 34rem) {
+  .characterise-grid {
+    grid-template-columns: 1fr;
+  }
+}
