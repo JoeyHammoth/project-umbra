@@ -1401,6 +1401,115 @@ async function main() {
       throw new Error('moving the voxel slider did not change the PSF canvas');
     }
 
+    // Posterior is A7's chain and the sampled marginal as one view: the corner
+    // plot must draw the varying parameters and the three volume maps must be
+    // painted and distinct from each other.
+    await client.send('Runtime.evaluate', {
+      expression: `document.querySelector('[data-testid="view-posterior"]').click()`,
+      returnByValue: true,
+    });
+    const posteriorRead = await client.send('Runtime.evaluate', {
+      expression: `(async () => {
+        for (let attempt = 0; attempt < 300; attempt += 1) {
+          const svg = document.querySelector('[data-testid="corner-plot"]');
+          const lower = document.querySelector('canvas[data-testid="posterior-lower"]');
+          const upper = document.querySelector('canvas[data-testid="posterior-upper"]');
+          const sigma = document.querySelector('canvas[data-testid="posterior-sigma"]');
+          if (svg && lower && upper && sigma) {
+            const pixels = (canvas) => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+            const lit = (data) => {
+              let n = 0;
+              for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] > 0) n += 1;
+              return n;
+            };
+            const same = (a, b) => {
+              if (a.length !== b.length) return false;
+              for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+              return true;
+            };
+            const pLower = pixels(lower);
+            const pUpper = pixels(upper);
+            const pSigma = pixels(sigma);
+            const mapNode = document.querySelector('[data-testid="posterior-maps"]');
+            return {
+              found: true,
+              variables: Number(svg.dataset.variables),
+              cornerSamples: Number(svg.dataset.samples),
+              circles: Number(svg.dataset.circles),
+              bins: Number(svg.dataset.bins),
+              label: svg.getAttribute('aria-label') ?? '',
+              lower: lit(pLower),
+              upper: lit(pUpper),
+              sigma: lit(pSigma),
+              width: lower.width,
+              height: lower.height,
+              distinct: !same(pLower, pUpper) && !same(pLower, pSigma) && !same(pUpper, pSigma),
+              mapSamples: mapNode ? Number(mapNode.dataset.samples) : 0,
+              spokes: svg.querySelectorAll('circle.corner-dot').length,
+              bars: svg.querySelectorAll('rect.corner-bar').length,
+            };
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return {
+          found: false,
+          maps: Boolean(document.querySelector('[data-testid="posterior-maps"]')),
+          corner: Boolean(document.querySelector('[data-testid="corner-plot"]')),
+          pending: document.querySelector('[data-testid="corner-plot-pending"]')?.textContent ?? '',
+        };
+      })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const posteriorDrawn = posteriorRead.result?.result?.value;
+    if (!posteriorDrawn?.found) {
+      throw new Error(
+        `the Posterior view did not draw its corner plot and maps (maps=${String(posteriorDrawn?.maps)}, corner=${String(posteriorDrawn?.corner)}, pending=${String(posteriorDrawn?.pending)})\n` +
+          diagnostics(client, logLines),
+      );
+    }
+    if (!(posteriorDrawn.variables >= 2)) {
+      throw new Error(
+        `the corner plot drew ${posteriorDrawn.variables} parameters; the ellipse posterior moves at least two`,
+      );
+    }
+    if (!(posteriorDrawn.cornerSamples > 1000)) {
+      throw new Error(`the corner plot has ${posteriorDrawn.cornerSamples} draws`);
+    }
+    if (!(posteriorDrawn.circles > 0) || posteriorDrawn.spokes !== posteriorDrawn.circles) {
+      throw new Error(
+        `the corner plot has ${posteriorDrawn.spokes} circles for ${posteriorDrawn.circles} plotted points`,
+      );
+    }
+    if (!(posteriorDrawn.bins > 0) || posteriorDrawn.bars !== posteriorDrawn.bins) {
+      throw new Error(
+        `the corner plot has ${posteriorDrawn.bars} histogram bars for ${posteriorDrawn.bins} bins`,
+      );
+    }
+    if (!posteriorDrawn.label.includes('Corner plot')) {
+      throw new Error(
+        `the corner plot's label does not say what it is: ${posteriorDrawn.label.slice(0, 120)}`,
+      );
+    }
+    if (!(posteriorDrawn.lower > 0 && posteriorDrawn.upper > 0 && posteriorDrawn.sigma > 0)) {
+      throw new Error(
+        `the posterior maps painted ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} voxels`,
+      );
+    }
+    if (posteriorDrawn.width !== 32 || posteriorDrawn.height !== 32) {
+      throw new Error(
+        `the posterior map is ${posteriorDrawn.width} x ${posteriorDrawn.height}, not 32 x 32`,
+      );
+    }
+    if (!posteriorDrawn.distinct) {
+      throw new Error('the lower, upper and sigma posterior maps are not distinct');
+    }
+    if (posteriorDrawn.mapSamples !== 2000) {
+      throw new Error(
+        `the posterior maps report ${posteriorDrawn.mapSamples} draws, not the 2000 the budget thins to`,
+      );
+    }
+
     // Back to the instrument view: the keyboard path and the exposure slider
     // below are the default view's controls.
     await client.send('Runtime.evaluate', {
@@ -2054,7 +2163,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins] [posterior ${posteriorDrawn.variables} params, ${posteriorDrawn.cornerSamples} draws, ${posteriorDrawn.circles} points, maps ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} lit, distinct]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

@@ -1143,3 +1143,53 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- Posterior view: the corner plot and the sampled maps ---- */
+
+.posterior-maps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.posterior-figure canvas {
+  width: 100%;
+  max-width: 16rem;
+}
+
+.corner-figure {
+  margin: 1rem 0 0;
+}
+
+.corner-panel,
+.corner-blank {
+  fill: var(--plot-bg);
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.corner-blank {
+  fill: transparent;
+}
+
+.corner-bar {
+  fill: var(--accent);
+  fill-opacity: 0.7;
+}
+
+.corner-dot {
+  fill: var(--accent-2);
+  fill-opacity: 0.55;
+}
+
+.corner-label {
+  fill: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+@media (max-width: 46rem) {
+  .posterior-maps {
+    grid-template-columns: 1fr;
+  }
+}
