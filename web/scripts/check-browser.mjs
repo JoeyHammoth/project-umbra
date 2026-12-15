@@ -376,6 +376,31 @@ async function main() {
           `  status: ${text}`,
       );
     }
+    // Which wasm build the worker loaded is a claim about this browser, not a
+    // build flag: Chrome supports simd128, so the probe must select the SIMD
+    // module and the page must state it.
+    const moduleRead = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const node = document.querySelector('[data-testid="module"]');
+        return node
+          ? { found: true, module: node.dataset.module ?? '', text: node.textContent ?? '' }
+          : { found: false };
+      })()`,
+      returnByValue: true,
+    });
+    const loadedModule = moduleRead.result?.result?.value;
+    if (!loadedModule?.found) {
+      throw new Error('the page does not report which wasm module loaded\n' + diagnostics(client, logLines));
+    }
+    if (loadedModule.module !== 'simd') {
+      throw new Error(
+        `the worker loaded the ${String(loadedModule.module)} wasm module on a SIMD-capable browser`,
+      );
+    }
+    if (!loadedModule.text.includes('simd128')) {
+      throw new Error(`the module readout does not say which build it is: ${loadedModule.text}`);
+    }
+
     // The store is only real if the browser's own IndexedDB holds the result:
     // the unit tests run against a fake, this runs against the engine.
     const stored = await client.send('Runtime.evaluate', {
@@ -2163,7 +2188,7 @@ async function main() {
     }
 
     client.close();
-    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins] [posterior ${posteriorDrawn.variables} params, ${posteriorDrawn.cornerSamples} draws, ${posteriorDrawn.circles} points, maps ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} lit, distinct]`;
+    return `${text} [share restored x ${sharedState.x}] [offline ${offlineLoad.controlled ? 'controlled' : 'cached'}] [indexeddb records: ${records}] [canvas 32x32, ${drawn.lit} lit] [scan 32x32, distinct] [lee ${calibrated.toys} toys, p ${calibrated.globalP}] [window moved, ${windowed.changed} bytes] [curve ${curveDrawn.points} points] [model ${curveDrawn.model === 'model' ? `${curveDrawn.modelPoints} points` : 'none'}] [band ${curveDrawn.bandPoints} points] [toys stop ${curveDrawn.toysMark}σ] [srt ${String(trace.windows)} windows, ${String(trace.crossing)}]  [toys 50, ${retuned.ms}] [mcmc ${mcmc.ms.toFixed(0)} ms, R̂ ${mcmc.rHat}] [rain ${drew.kind === 'webgl' ? `${String(drew.drawn)} tracks in WebGL, ${String(drew.frameMs)} ms paint/frame on ${String(drew.renderer)}, cadence ${String(drew.intervalMs)} ms` : `${String(drew.lit)} px, ${String(drew.frameMs)} ms/frame`} over ${String(drew.frames)} frames] [detector x ${shifted.start}→${shifted.x}, redraw ${String(shifted.ms)} ms, ${String(shifted.changed)} bytes] [warm reload ${(reloadMs / 1000).toFixed(1)} s] [return ${String(retraced.from)}→${String(retraced.away)}→${String(retraced.from)} s in ${(retraced.ms / 1000).toFixed(1)} s] [keyboard ${stops.length} stops, slider ${slider.before}→${exposureMoved.after}] [perf ${perfRun.frames} frames, paint p50 ${perfRun.p50} / p95 ${perfRun.p95} ms, gap ${perfRun.gap50} ms] [fallback 2D ${fallback.lit} px, ${fallback.drawn}/${fallback.survivors} tracks] [static ${lastResort.lines} lines] [detect ${detect.peakZ.toFixed(2)}σ, p ${detect.globalP}, ${detect.toys} toys, ${detect.points} points] [design ${designBefore.candidates}→${designAfter.candidates} candidates, ${designAfter.bars} bars, greedy ${designAfter.order.join('>')}] [psf voxel ${psfBefore.voxel}→${psfAfter.voxel}, peak ${psfBefore.peak}→${psfAfter.peak}, ${psfAfter.lit} lit, rose ${psfAfter.roseBins} bins] [posterior ${posteriorDrawn.variables} params, ${posteriorDrawn.cornerSamples} draws, ${posteriorDrawn.circles} points, maps ${posteriorDrawn.lower}/${posteriorDrawn.upper}/${posteriorDrawn.sigma} lit, distinct] [wasm ${loadedModule.module}]`;
   } finally {
     chrome.kill();
     // A killed Chrome can leave a renderer holding the inherited stderr pipe,

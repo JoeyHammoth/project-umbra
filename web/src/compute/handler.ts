@@ -301,7 +301,11 @@ function transferable(array: Float32Array | Uint32Array): ArrayBuffer {
  * escaping here would kill the worker and the pool would have to notice a dead
  * thread instead of a failed task.
  */
-export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
+export function handleTask(
+  core: ComputeCore,
+  request: TaskRequest,
+  options: { module?: 'simd' | 'scalar' } = {},
+): TaskEvent {
   const id = request.id;
   // The core stores every system and every expected-count vector under this
   // key. A message that arrives without one used to fail deep inside the WASM
@@ -335,6 +339,10 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             // two-entry pair, so the shape is fixed here rather than at every
             // consumer.
             grid: [summary.grid[0]!, summary.grid[1]!],
+            // Which wasm build the worker loaded: the SIMD probe chooses it and
+            // the page states it, so the fallback is observable rather than
+            // only documented.
+            ...(options.module ? { module: options.module } : {}),
           },
         };
       }

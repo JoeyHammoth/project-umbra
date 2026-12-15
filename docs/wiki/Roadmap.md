@@ -24,8 +24,8 @@ M0–M4 are complete: the look-elsewhere rate criterion passes on the plane and 
 the volume, and A7, A9 and A10 are ticked in the roadmap. M5 (web experience) and
 M6 (hardening) are in progress — the app you can open today is the M5 deliverable
 in progress. The Detect, Design and Characterise views, the corner plot and the
-posterior volume are in and driven by the browser check. Open M5 items are
-SIMD/non-SIMD module selection and WebGPU degraded mode. The open M6 item is
+posterior volume and SIMD/non-SIMD module selection are in and driven by the
+browser check. The open M5 item is WebGPU degraded mode. The open M6 item is
 benchmark regression thresholds.
 
 ## Dependencies, in words
