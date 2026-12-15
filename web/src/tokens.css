@@ -36,6 +36,7 @@
   --text-xl: clamp(1.3rem, 1.15rem + 0.6vw, 1.6rem);
   --text-2xl: clamp(1.6rem, 1.35rem + 1.1vw, 2.2rem);
   --text-3xl: clamp(2.2rem, 1.7rem + 2vw, 3.4rem);
+  --text-4xl: clamp(2.8rem, 1.9rem + 4vw, 5rem);
 
   --leading-tight: 1.18;
   --leading-body: 1.65;
@@ -50,24 +51,31 @@
   --space-6: 2rem;
   --space-7: 3rem;
   --space-8: 4.5rem;
+  --space-9: 7rem;
 
   /* ---- Shape ---- */
   --radius-sm: 0.35rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
+  --radius-xl: 1.25rem;
   --radius-pill: 999px;
 
   /* ---- Motion ---- */
   --dur-fast: 140ms;
   --dur-base: 240ms;
+  --dur-slow: 520ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
 
   /* ---- Palette: dark (default) ---- */
   --bg: oklch(0.14 0.008 var(--hue-2));
   --bg-halo: oklch(0.22 0.03 var(--hue-2));
   --panel: oklch(0.18 0.01 var(--hue-2));
+  --panel-raised: oklch(0.215 0.014 var(--hue-2));
   --plot-bg: oklch(0.11 0.01 var(--hue-2));
+  --grid-line: oklch(0.72 0.03 var(--hue-2) / 0.09);
+  --shadow: 0 24px 60px -32px oklch(0 0 0 / 0.85);
   --ink: oklch(0.94 0.008 var(--hue));
   --muted: oklch(0.72 0.02 var(--hue-2));
   --accent: oklch(0.82 0.14 var(--hue));
@@ -75,6 +83,7 @@
   --accent-fg: oklch(0.16 0.02 var(--hue));
   --rule: oklch(0.30 0.012 var(--hue-2));
   --glow: oklch(0.82 0.14 var(--hue) / 0.16);
+  --glow-strong: oklch(0.82 0.14 var(--hue) / 0.45);
   --focus: oklch(0.86 0.14 var(--hue));
 
   /* The reset relies on these; a theme that forgets one is a visible defect. */
@@ -87,6 +96,10 @@
   --bg: oklch(0.985 0.004 var(--hue));
   --bg-halo: oklch(0.95 0.014 var(--hue));
   --panel: oklch(1 0 0);
+  --panel-raised: oklch(0.975 0.006 var(--hue));
+  --plot-bg: oklch(0.985 0.004 var(--hue-2));
+  --grid-line: oklch(0.45 0.03 var(--hue-2) / 0.09);
+  --shadow: 0 24px 60px -34px oklch(0.35 0.04 var(--hue-2) / 0.45);
   --ink: oklch(0.22 0.012 var(--hue-2));
   --muted: oklch(0.47 0.02 var(--hue-2));
   --accent: oklch(0.48 0.11 var(--hue));
@@ -94,5 +107,6 @@
   --accent-fg: oklch(0.99 0 0);
   --rule: oklch(0.89 0.008 var(--hue-2));
   --glow: oklch(0.72 0.12 var(--hue) / 0.18);
+  --glow-strong: oklch(0.72 0.12 var(--hue) / 0.45);
   --focus: oklch(0.45 0.12 var(--hue));
 }

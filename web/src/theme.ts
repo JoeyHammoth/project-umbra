@@ -19,6 +19,10 @@ export type ThemeName = 'dark' | 'light';
  * elevation through lightness rather than shadow, glow on the hero and the hovered
  * card only. The hue is the project's own amber (the light this instrument is read
  * under) with a cool blue second accent for measurement values.
+ *
+ * `stage.concept` is the rain view, which is real geometry from a real sample;
+ * the hero's own figure (`MuonFigure`) is a schematic of the same scene, drawn so
+ * the flux, the rock and the void are legible before any stage has run.
  */
 export const THEME = {
   preset: 'aurora',
@@ -27,7 +31,7 @@ export const THEME = {
   accentHue: 85,
   accent2Hue: 215,
   defaultTheme: 'dark',
-  motifs: ['soft-glow', 'grain'],
+  motifs: ['soft-glow', 'grain', 'grid-lines'],
   motion: { intensity: 'minimal', smoothScroll: false, pageTransitions: false },
   stage: { kind: 'diagram3d', concept: 'The rain view: real muon tracks through the scene, one draw call.' },
   links: {

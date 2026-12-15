@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DensityView } from './DensityView';
+import { MuonFigure } from './MuonFigure';
 import { Observatory } from './Observatory';
 import { RainView } from './RainView';
 import { ThemeToggle } from './ThemeToggle';
@@ -772,22 +773,42 @@ export function App() {
       <a className="skip-link" href="#reconstruction">
         Skip to the reconstruction
       </a>
+      <div className="scroll-progress" aria-hidden="true" />
       <header className="masthead">
         <div className="masthead-top">
           <p className="eyebrow">Muon tomography observatory</p>
           <ThemeToggle />
         </div>
-        <h1>UMBRA</h1>
-        <p className="lede">
-          Build a pyramid, hide a chamber, place detectors — then do the inverse
-          problem for real: reconstruct the density, decide whether the void
-          exists, and choose where the next detector should go.
-        </p>
-        <nav className="links" aria-label="Project">
-          <a href={THEME.links.docs}>Documentation</a>
-          <a href={THEME.links.repo}>Source</a>
-          <a href={THEME.links.wiki}>Wiki</a>
-        </nav>
+        <div className="hero-grid">
+          <div className="hero-copy">
+            <h1>UMBRA</h1>
+            <p className="lede">
+              Build a pyramid, hide a chamber, place detectors — then do the inverse
+              problem for real: reconstruct the density, decide whether the void
+              exists, and choose where the next detector should go.
+            </p>
+            <nav className="links" aria-label="Project">
+              <a href={THEME.links.docs}>Documentation</a>
+              <a href={THEME.links.repo}>Source</a>
+              <a href={THEME.links.wiki}>Wiki</a>
+            </nav>
+          </div>
+          <MuonFigure className="hero-figure" />
+        </div>
+        <ul className="proof">
+          <li>
+            <strong>Rust → WebAssembly</strong>
+            <span>The same core the CI gates run, in the tab</span>
+          </li>
+          <li>
+            <strong>Ten stages, one protocol</strong>
+            <span>Every figure above is a worker's typed array</span>
+          </li>
+          <li>
+            <strong>No backend</strong>
+            <span>Static files, no account, nothing to sign in to</span>
+          </li>
+        </ul>
       </header>
 
       <Observatory sceneJson={scene} exposure={exposure} onSceneChange={setScene} />

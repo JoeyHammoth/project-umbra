@@ -57,7 +57,7 @@ The site has no Astro project to hold a `site.config.ts`, so the manifest is
 | Field | Value | Why |
 |---|---|---|
 | Preset | `aurora` | An instrument read on a dark bench; elevation through lightness, glow only on the hero |
-| Modifiers | `soft-glow`, `grain` | The glow behind the masthead is the bench light; no glass, no bento |
+| Modifiers | `soft-glow`, `grain`, `grid-lines` | The glow behind the masthead is the bench light, the grain stops a flat gradient reading as plastic, and the faint measuring grid is the bench surface; no glass, no bento |
 | Hue / hue 2 | 85 (amber) / 215 (blue) | The colours the app already used: amber for the instrument, blue for a quoted measurement |
 | Default theme | dark | The canvas ramps in `ramp.ts` are drawn for black |
 | Fonts | system sans and mono | No webfont is fetched: the payload budget is a success criterion of the spec, and the platform UI face is metrically fine for a tool |
@@ -92,7 +92,38 @@ The site has no Astro project to hold a `site.config.ts`, so the manifest is
    the same copy with a token the maintainer supplies, and can be run and checked
    today.
 
-## 6. Not done, and known gaps
+## 6. Visual pass after the audit
+
+The shell was restyled against the same guide after the audit was written. No
+content, fact or URL changed.
+
+- **Hero.** The masthead now has a decorative SVG figure (`web/src/MuonFigure.tsx`)
+  of the default scene: pyramid cross-section, hidden chamber and corridor, the
+  detector trench, the fan of directions, and ten muon tracks. It is `aria-hidden`,
+  has no baked text, and uses token colours only. The tracks are CSS streaks that
+  stop under `prefers-reduced-motion`; in that mode each track is drawn in full,
+  so the static frame still shows the flux crossing the rock and the void.
+- **Proof strip.** Three facts already true in the repo — Rust to WebAssembly, ten
+  stages over one protocol, no backend.
+- **Motifs.** Three in total: `soft-glow` (two lamp radials behind the masthead),
+  `grain`, and `grid-lines` (the bench grid behind the page).
+- **Readouts.** The pipeline is a dotted timeline, the long build status is set as
+  a monospace instrument readout, and a scroll-progress rule uses
+  `animation-timeline: scroll()` so it costs no script.
+- **Faults the screenshots caught, now fixed.** (1) The masthead glow was clipped
+  into a hard-edged filled rectangle; the radials now go transparent before the
+  box edge. (2) The proof strip wrapped badly inside the hero column; it moved to
+  a full-width row under the grid. (3) Under reduced motion every track stopped as
+  a short dash above the pyramid; the static frame now draws full tracks.
+- **Checked by eye.** Desktop at 1440 px in dark and light; phone width at 390 px
+  in dark and light with true device emulation (390 px viewport, 390 px scroll
+  width, so no sideways scroll); the reduced-motion frame in both themes.
+- **Still unverified.** The painted density, scan and rain panels were blank in the
+  screenshots because Chrome's virtual-time budget outruns the workers; only the
+  browser gate proves them. The reduced-motion and phone views were checked as
+  still frames, not as interactions.
+
+## 7. Not done, and known gaps
 
 - `TODO(content)`: there is no coverage badge, because there is no coverage
   upload. There is no release badge, only a tag badge, because no GitHub Release
