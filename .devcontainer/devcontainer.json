@@ -1,0 +1,17 @@
+{
+  "name": "UMBRA",
+  "image": "mcr.microsoft.com/devcontainers/rust:1",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": {
+      "label": "UMBRA web dev server",
+      "onAutoForward": "openPreview"
+    }
+  }
+}
