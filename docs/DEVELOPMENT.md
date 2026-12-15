@@ -1,5 +1,20 @@
 # Development
 
+## Codespaces
+
+The shortest path on a machine without the toolchain: on GitHub choose **Code →
+Codespaces → Create codespace on main**. `.devcontainer/devcontainer.json` builds
+the environment from the Rust devcontainer image and adds the Node 22 feature;
+its `postCreateCommand` runs `.devcontainer/post-create.sh`, which installs the
+`wasm32-unknown-unknown` target, installs `wasm-bindgen-cli` at the version
+`Cargo.lock` resolves (read from the lockfile, not copied), and runs `npm ci` in
+`web/`. Then run `npm run dev` in `web/`; port 5173 is forwarded.
+
+The container does not install Chrome, so the headless browser gate
+(`npm run check:browser`) needs a desktop machine with Chrome, or a Chrome
+binary installed in the container yourself. The Rust and web unit tests do not
+need it. The native setup below remains the path for a full local toolchain.
+
 ## Prerequisites
 
 | Tool | Version | Needed for |
