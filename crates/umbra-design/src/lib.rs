@@ -5,6 +5,7 @@
 //! monotone submodular objective, so greedy placement is within `1 − 1/e` of the
 //! optimal set — the guarantee the "Suggest next detector" button relies on.
 
+use umbra_core::Grid2;
 use umbra_forward::{build_system_2d, expected, ForwardParams, Scene2D, System};
 use umbra_physics::{AngularBinning, Detector, Fidelity, FluxTable, Pose};
 use umbra_stats::{asimov_significance, time_to_five_sigma};
@@ -291,6 +292,86 @@ where
     chosen
 }
 
+/// Candidate detector positions for the browser design task.
+///
+/// `count` positions evenly spaced along the bottom edge of the grid, one voxel
+/// below it. The 2-D builder's `Flat2D` fan is measured from the global `+y`
+/// direction (see [`umbra_forward::build_system_2d`]), so candidates sit below
+/// the scene and look up: each normal points into the grid and each fan covers
+/// `±0.5 rad` in 16 bins at 1 m² and unit efficiency.
+///
+/// # Panics
+///
+/// Panics if `count` is zero.
+pub fn edge_candidates(scene: &Scene2D, count: usize) -> Vec<CandidatePose> {
+    assert!(count > 0, "at least one candidate");
+    let grid = &scene.grid;
+    let width = grid.n[0] as f32 * grid.h_m;
+    let y = grid.origin[1] - grid.h_m;
+    (0..count)
+        .map(|index| {
+            let x = grid.origin[0] + width * (index as f32 + 0.5) / count as f32;
+            CandidatePose {
+                pose: Pose {
+                    position: [x, y, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                    up: [1.0, 0.0, 0.0],
+                },
+                binning: AngularBinning::Flat2D {
+                    min: -0.5,
+                    max: 0.5,
+                    bins: 16,
+                },
+                area_m2: 1.0,
+                eff: 1.0,
+            }
+        })
+        .collect()
+}
+
+/// The three-void prior for the browser design task.
+///
+/// Three circular voids of radius two voxels on the grid's mid-line at 25%, 50%
+/// and 75% of its width, each removing `rho_bulk` from the baseline field
+/// (clamped at zero), with equal prior weight. A void hypothesis is an absolute
+/// density field on the same grid, which is the shape [`VoidHypothesis`] takes.
+///
+/// # Panics
+///
+/// Panics if `baseline` does not cover the grid.
+pub fn survey_hypotheses(grid: &Grid2, baseline: &[f32], rho_bulk: f32) -> Vec<VoidHypothesis> {
+    assert_eq!(
+        baseline.len(),
+        grid.cell_count(),
+        "the baseline must have one entry per voxel"
+    );
+    let width = grid.n[0] as f32 * grid.h_m;
+    let mid_y = grid.origin[1] + 0.5 * grid.n[1] as f32 * grid.h_m;
+    let radius = 2.0 * grid.h_m;
+    [0.25f32, 0.5, 0.75]
+        .into_iter()
+        .map(|fraction| {
+            let centre = [grid.origin[0] + width * fraction, mid_y];
+            let mut density = baseline.to_vec();
+            for j in 0..grid.n[1] {
+                for i in 0..grid.n[0] {
+                    let [x, y] = grid.centre(i, j);
+                    let dx = x - centre[0];
+                    let dy = y - centre[1];
+                    if dx * dx + dy * dy <= radius * radius {
+                        let index = grid.index(i, j).expect("in bounds");
+                        density[index] = (density[index] - rho_bulk).max(0.0);
+                    }
+                }
+            }
+            VoidHypothesis {
+                density,
+                prior_weight: 1.0 / 3.0,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,13 +400,60 @@ mod tests {
     }
 
     #[test]
+    fn edge_candidates_spread_across_the_bottom_edge() {
+        let scene = Scene2D::new(Grid2::new([16, 16], [-4.0, -4.0], 0.5), Vec::new());
+        let candidates = edge_candidates(&scene, 5);
+        assert_eq!(candidates.len(), 5);
+        for (index, candidate) in candidates.iter().enumerate() {
+            assert_eq!(candidate.pose.position[1], -4.5, "one voxel below the grid");
+            let expected_x = -4.0 + 8.0 * (index as f32 + 0.5) / 5.0;
+            assert!((candidate.pose.position[0] - expected_x).abs() < 1e-5);
+            assert_eq!(candidate.pose.normal, [0.0, 1.0, 0.0]);
+            assert_eq!(candidate.area_m2, 1.0);
+            assert_eq!(candidate.eff, 1.0);
+        }
+        assert_eq!(edge_candidates(&scene, 5), candidates, "deterministic");
+    }
+
+    #[test]
+    fn survey_hypotheses_carve_three_equal_voids() {
+        let grid = Grid2::new([16, 16], [-4.0, -4.0], 0.5);
+        let baseline = uniform(2.65);
+        let hypotheses = survey_hypotheses(&grid, &baseline, 2.65);
+        assert_eq!(hypotheses.len(), 3);
+        for (index, fraction) in [0.25f32, 0.5, 0.75].into_iter().enumerate() {
+            let hypothesis = &hypotheses[index];
+            assert_eq!(hypothesis.density.len(), baseline.len());
+            assert!((hypothesis.prior_weight - 1.0 / 3.0).abs() < 1e-6);
+            let centre = [grid.origin[0] + 8.0 * fraction, 0.0];
+            // The voxel nearest each centre lies inside the two-voxel radius and
+            // loses the bulk density; a corner voxel stays dense.
+            let mut carved = 0usize;
+            for j in 0..grid.n[1] {
+                for i in 0..grid.n[0] {
+                    let [x, y] = grid.centre(i, j);
+                    let dx = x - centre[0];
+                    let dy = y - centre[1];
+                    let value = hypothesis.density[grid.index(i, j).expect("in bounds")];
+                    if dx * dx + dy * dy <= 1.0 {
+                        assert_eq!(value, 0.0);
+                        carved += 1;
+                    } else if dx * dx + dy * dy > 4.0 {
+                        assert_eq!(value, 2.65);
+                    }
+                }
+            }
+            assert!(carved > 0, "each hypothesis removes some density");
+        }
+    }
+
+    #[test]
     fn greedy_picks_the_highest_marginal_gain_first() {
         let gains = [0.1f32, 0.7, 0.4];
         let order = greedy_order(3, 2, |_, candidate| gains[candidate]);
         assert_eq!(order, vec![1, 2]);
     }
 
-    use umbra_core::Grid2;
     use umbra_physics::generate_default;
 
     fn grid() -> Grid2 {

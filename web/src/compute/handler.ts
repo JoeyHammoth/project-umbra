@@ -197,6 +197,30 @@ export interface ComputeCore {
     alpha: number;
   };
   /**
+   * A9's placement over the edge candidates the core derives from the scene:
+   * the per-candidate utility map and the greedy order over all candidates.
+   */
+  design(
+    sceneKey: string,
+    candidateCount: number,
+    kappa: number,
+  ): {
+    utility: Float32Array;
+    /** A wasm `Vec<u32>` getter arrives as a `Uint32Array`; the handler flattens it. */
+    greedyOrder: ArrayLike<number>;
+  };
+  /**
+   * A10's local point-spread function and coverage rose for one voxel of a
+   * built system.
+   */
+  psf(
+    systemKey: string,
+    voxel: number,
+  ): {
+    psf: Float32Array;
+    coverage: Float32Array;
+  };
+  /**
    * A12's event sample. The tracks are packed, so the stride is part of the
    * result rather than a constant the renderer assumes.
    */
@@ -581,6 +605,39 @@ export function handleTask(core: ComputeCore, request: TaskRequest): TaskEvent {
             alpha: outcome.alpha,
           },
           transfer: [transferable(llr)],
+        };
+      }
+      case 'DESIGN': {
+        const payload = request.payload as PayloadOf<'DESIGN'>;
+        const outcome = core.design(payload.sceneKey, payload.candidateCount, payload.kappa);
+        // Read once: a wasm getter converts the vector on every call, and the
+        // transfer list has to name the buffer actually handed over.
+        const utility = outcome.utility;
+        return {
+          id,
+          type: 'result',
+          result: {
+            utility,
+            // The wasm getter returns a Uint32Array; the protocol promises a
+            // plain number array, so the view is flattened here.
+            greedyOrder: Array.from(outcome.greedyOrder),
+          },
+          transfer: [transferable(utility)],
+        };
+      }
+      case 'PSF': {
+        const payload = request.payload as PayloadOf<'PSF'>;
+        const outcome = core.psf(payload.systemKey, payload.voxel);
+        // Read once each, for the same reason as the density above: a wasm
+        // getter converts its vector on every call, and the transfer list must
+        // name the buffers actually handed over.
+        const psf = outcome.psf;
+        const coverage = outcome.coverage;
+        return {
+          id,
+          type: 'result',
+          result: { psf, coverage },
+          transfer: [transferable(psf), transferable(coverage)],
         };
       }
       case 'EVENT_MC': {

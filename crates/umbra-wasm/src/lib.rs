@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use umbra_core::{stream_id, Philox};
+use umbra_design::{edge_candidates, survey_hypotheses, utility_with, DesignScene, UtilityRule};
 use umbra_forward::{build_system_2d, expected as expected_counts, SceneSpec, System};
 use umbra_infer::{Bounds, VoidParams};
 use umbra_physics::{event_mc, generate_default, EventConfig, Fidelity, FluxTable, RayBin, Tracks};
@@ -37,13 +38,14 @@ use umbra_stats::{
     sprt as sequential, worst_ratio, Crossing, LeeConfig, ScanConfig, ScanProblem, Step,
     TemplateBank, WaldBoundaries,
 };
+use umbra_vis::{coverage_rose, local_psf};
 use wasm_bindgen::prelude::*;
 
 /// Version of the compute-core API contract.
 ///
 /// The TypeScript client compares this against its own expectation at startup,
 /// so a stale cached `.wasm` fails loudly instead of silently mismatching.
-pub const API_VERSION: &str = "0.7.0";
+pub const API_VERSION: &str = "0.8.0";
 
 /// Task id mixed into a `SIMULATE` stream id.
 ///
@@ -323,6 +325,24 @@ pub struct ScanOutcome {
     pub correlate_ms: f64,
 }
 
+/// Result of `DESIGN`, matching `Results.DESIGN` in the client.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesignOutcome {
+    /// Asimov utility of each candidate placed alone, in candidate order.
+    pub utility: Vec<f32>,
+    /// All candidate indices, in greedy placement order.
+    pub greedy_order: Vec<u32>,
+}
+
+/// Result of `PSF`, matching `Results.PSF` in the client.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PsfOutcome {
+    /// Local point-spread function, one entry per voxel.
+    pub psf: Vec<f32>,
+    /// Coverage rose packed as `[az, zen, weight]` triples, heaviest bin first.
+    pub coverage: Vec<f32>,
+}
+
 /// Result of `SPRT`: the running evidence for the scan's own peak.
 ///
 /// One `llr` per exposure window, with the band it was tested against, so a
@@ -536,6 +556,25 @@ fn scan_config(scales_voxels: &[f32], profile_nuisances: bool) -> Result<ScanCon
         ..ScanConfig::default()
     })
 }
+
+/// Largest candidate set a single `DESIGN` will evaluate.
+///
+/// Every candidate builds its own system and evaluates every void hypothesis,
+/// so the cost is linear in the count; 64 is past what a page can draw as a
+/// ring of next-detector choices and keeps a malformed request bounded.
+const MAX_DESIGN_CANDIDATES: u32 = 64;
+
+/// Conjugate-gradient budget for one `PSF` solve.
+///
+/// The local point-spread function is one column of `(LᵀWL + εI)⁻¹`; the
+/// benchmark in `umbra-vis` runs 400 iterations against its 50 ms budget.
+const PSF_ITERATIONS: usize = 400;
+
+/// Tikhonov term for the `PSF` normal equations.
+///
+/// Small enough not to widen a constrained voxel's response, large enough that
+/// an unseen voxel returns a localised function instead of diverging.
+const PSF_EPSILON: f32 = 1e-6;
 
 impl Core {
     /// An empty core: no systems, no expected counts.
@@ -1786,6 +1825,133 @@ impl Core {
         })
     }
 
+    /// `DESIGN`: the A9 utility map and greedy placement order for a built scene.
+    ///
+    /// `scene_key` names a system assembled by `BUILD_SYSTEM`. The candidate ring
+    /// and the three-void prior come from `umbra-design` so the choice lives
+    /// beside the algorithm and its tests rather than in the façade; the façade
+    /// only evaluates the design and marshals its two arrays. `kappa` is the
+    /// saturation scale of the concave utility.
+    pub fn design(
+        &mut self,
+        scene_key: &str,
+        candidate_count: u32,
+        kappa: f32,
+    ) -> Result<DesignOutcome, CoreError> {
+        if candidate_count == 0 || candidate_count > MAX_DESIGN_CANDIDATES {
+            return Err(CoreError::new(
+                "candidates",
+                format!(
+                    "a design needs 1..={MAX_DESIGN_CANDIDATES} candidates, got {candidate_count}"
+                ),
+            ));
+        }
+        if !kappa.is_finite() || kappa <= 0.0 {
+            return Err(CoreError::new(
+                "kappa",
+                format!("the utility scale must be finite and positive, got {kappa}"),
+            ));
+        }
+        let stored = self.systems.get(scene_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_system",
+                format!("no system for key `{scene_key}`: run BUILD_SYSTEM first"),
+            )
+        })?;
+        let scene = stored.scene.to_scene_2d();
+        let baseline = stored.scene.density();
+        let hypotheses =
+            survey_hypotheses(&stored.scene.grid, &baseline, stored.scene.physics.rho_bulk);
+        let candidates = edge_candidates(&scene, candidate_count as usize);
+        let flux = self.flux.get_or_insert_with(generate_default);
+        let design = DesignScene {
+            scene: &scene,
+            baseline,
+            hypotheses,
+            flux,
+            fidelity: stored.scene.physics.level,
+            exposure_s: stored.scene.exposure_s,
+            params: stored.scene.forward_params(),
+            kappa,
+            rule: UtilityRule::Expected,
+        };
+        // The prior weights are the same ones `plan` maximises, so the per-
+        // candidate map is the quantity the greedy order adds up.
+        let weights: Vec<f32> = design.hypotheses.iter().map(|h| h.prior_weight).collect();
+        let utility = design
+            .statistics(&candidates)
+            .iter()
+            .map(|ts| utility_with(UtilityRule::Expected, &weights, ts, kappa))
+            .collect();
+        let plan = design.plan(&candidates, candidates.len());
+        Ok(DesignOutcome {
+            utility,
+            greedy_order: plan.picks.into_iter().map(|pick| pick as u32).collect(),
+        })
+    }
+
+    /// `PSF`: the local point-spread function of one voxel and its coverage rose.
+    ///
+    /// The Fisher weights are `(∂λ/∂X)² / λ` evaluated on the scene's own field —
+    /// the same expression the Laplace precision uses — so the response is about
+    /// the forward model the system was built for. The rose is packed as
+    /// `[az, zen, weight]` triples, heaviest bin first, which is the shape a
+    /// renderer transfers.
+    pub fn psf(&mut self, system_key: &str, voxel: u32) -> Result<PsfOutcome, CoreError> {
+        let stored = self.systems.get(system_key).ok_or_else(|| {
+            CoreError::new(
+                "unknown_system",
+                format!("no system for key `{system_key}`: run BUILD_SYSTEM first"),
+            )
+        })?;
+        let voxels = stored.system.voxel_count();
+        if voxel as usize >= voxels {
+            return Err(CoreError::new(
+                "voxel",
+                format!("voxel {voxel} is outside the {voxels} the grid has"),
+            ));
+        }
+        let density = stored.scene.density();
+        let flux = self.flux.get_or_insert_with(generate_default);
+        let evaluated = expected_counts(
+            &stored.system,
+            &density,
+            flux,
+            stored.scene.physics.level,
+            stored.scene.exposure_s,
+            &stored.scene.forward_params(),
+        );
+        let weights: Vec<f32> = evaluated
+            .lambda
+            .iter()
+            .zip(&evaluated.dlambda_dx)
+            .map(|(&lambda, &slope)| {
+                if lambda > 0.0 {
+                    slope * slope / lambda
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut psf = local_psf(
+            &stored.system.l,
+            &weights,
+            voxel as usize,
+            PSF_ITERATIONS,
+            PSF_EPSILON,
+        );
+        // The CSR reports columns only up to the largest index any ray touches;
+        // pad to the grid so a renderer always receives one value per voxel.
+        psf.resize(voxels, 0.0);
+        let rose = coverage_rose(&stored.system, voxel as usize);
+        let (az, zen, weight) = rose.to_arrays();
+        let mut coverage = Vec::with_capacity(az.len() * 3);
+        for ((az, zen), weight) in az.into_iter().zip(zen).zip(weight) {
+            coverage.extend_from_slice(&[az, zen, weight]);
+        }
+        Ok(PsfOutcome { psf, coverage })
+    }
+
     /// Number of systems the core is holding, for the worker's own accounting.
     pub fn system_count(&self) -> usize {
         self.systems.len()
@@ -2223,6 +2389,32 @@ impl ComputeCore {
             .map_err(fault)
     }
 
+    /// `DESIGN`: the utility map and greedy placement order for a built scene.
+    ///
+    /// The scene key is the system key assembled by `BUILD_SYSTEM`; candidates
+    /// and the void prior are derived deterministically in `umbra-design`.
+    #[wasm_bindgen(js_name = design)]
+    pub fn design(
+        &mut self,
+        scene_key: &str,
+        candidate_count: u32,
+        kappa: f32,
+    ) -> Result<DesignResult, JsValue> {
+        self.core
+            .design(scene_key, candidate_count, kappa)
+            .map(DesignResult::from)
+            .map_err(fault)
+    }
+
+    /// `PSF`: the local point-spread function and coverage rose of one voxel.
+    #[wasm_bindgen(js_name = psf)]
+    pub fn psf(&mut self, system_key: &str, voxel: u32) -> Result<PsfResult, JsValue> {
+        self.core
+            .psf(system_key, voxel)
+            .map(PsfResult::from)
+            .map_err(fault)
+    }
+
     /// `EVENT_MC`: muon tracks as one packed `Float32Array` the worker
     /// transfers, plus the per-cell survivor histogram.
     ///
@@ -2327,6 +2519,68 @@ impl SrtResult {
     #[wasm_bindgen(getter)]
     pub fn alpha(&self) -> f32 {
         self.alpha
+    }
+}
+
+/// `DESIGN` returned across the boundary.
+#[wasm_bindgen]
+pub struct DesignResult {
+    utility: Vec<f32>,
+    greedy_order: Vec<u32>,
+}
+
+impl From<DesignOutcome> for DesignResult {
+    fn from(outcome: DesignOutcome) -> Self {
+        Self {
+            utility: outcome.utility,
+            greedy_order: outcome.greedy_order,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl DesignResult {
+    /// Asimov utility of each candidate placed alone, as a `Float32Array`.
+    #[wasm_bindgen(getter)]
+    pub fn utility(&self) -> Vec<f32> {
+        self.utility.clone()
+    }
+
+    /// All candidate indices, in greedy placement order, as a `Uint32Array`.
+    #[wasm_bindgen(getter, js_name = greedyOrder)]
+    pub fn greedy_order(&self) -> Vec<u32> {
+        self.greedy_order.clone()
+    }
+}
+
+/// `PSF` returned across the boundary.
+#[wasm_bindgen]
+pub struct PsfResult {
+    psf: Vec<f32>,
+    coverage: Vec<f32>,
+}
+
+impl From<PsfOutcome> for PsfResult {
+    fn from(outcome: PsfOutcome) -> Self {
+        Self {
+            psf: outcome.psf,
+            coverage: outcome.coverage,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl PsfResult {
+    /// Local point-spread function, one entry per voxel, as a `Float32Array`.
+    #[wasm_bindgen(getter)]
+    pub fn psf(&self) -> Vec<f32> {
+        self.psf.clone()
+    }
+
+    /// Coverage rose packed as `[az, zen, weight]` triples, as a `Float32Array`.
+    #[wasm_bindgen(getter)]
+    pub fn coverage(&self) -> Vec<f32> {
+        self.coverage.clone()
     }
 }
 
@@ -3696,6 +3950,86 @@ mod tests {
                 .expect_err("no scales")
                 .code,
             "scales"
+        );
+    }
+
+    #[test]
+    fn design_returns_one_utility_per_candidate_and_a_full_greedy_order() {
+        let mut core = Core::new();
+        core.build_system("sys", &scene_json(1000.0, 4, 2))
+            .expect("build");
+        let first = core.design("sys", 6, 1.0e5).expect("design");
+        assert_eq!(first.utility.len(), 6);
+        assert!(first
+            .utility
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0));
+        let mut order = first.greedy_order.clone();
+        order.sort_unstable();
+        assert_eq!(
+            order,
+            (0..6u32).collect::<Vec<u32>>(),
+            "the order covers every candidate exactly once"
+        );
+        assert_eq!(
+            core.design("sys", 6, 1.0e5).expect("again"),
+            first,
+            "the same question gets the same answer"
+        );
+        assert_eq!(
+            core.design("nope", 6, 1.0e5)
+                .expect_err("unknown system")
+                .code,
+            "unknown_system"
+        );
+        assert_eq!(
+            core.design("sys", 0, 1.0e5)
+                .expect_err("no candidates")
+                .code,
+            "candidates"
+        );
+        assert_eq!(
+            core.design("sys", MAX_DESIGN_CANDIDATES + 1, 1.0e5)
+                .expect_err("too many candidates")
+                .code,
+            "candidates"
+        );
+        assert_eq!(
+            core.design("sys", 6, 0.0).expect_err("bad scale").code,
+            "kappa"
+        );
+    }
+
+    #[test]
+    fn psf_peaks_at_its_own_voxel_and_carries_its_rose() {
+        let mut core = Core::new();
+        core.build_system("sys", &scene_json(1000.0, 4, 2))
+            .expect("build");
+        // A voxel the bottom-edge fan crosses inside the slab (row 4, column 3).
+        let voxel = 4 * 16 + 3;
+        let outcome = core.psf("sys", voxel).expect("psf");
+        assert_eq!(outcome.psf.len(), 256);
+        let peak = outcome
+            .psf
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(index, _)| index)
+            .expect("non-empty");
+        assert_eq!(peak, voxel as usize, "the response peaks on its own voxel");
+        assert!(
+            !outcome.coverage.is_empty(),
+            "rays cross this voxel, so the rose has bins"
+        );
+        assert_eq!(outcome.coverage.len() % 3, 0, "az, zen, weight triples");
+        assert!(outcome.coverage.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            core.psf("nope", voxel).expect_err("unknown system").code,
+            "unknown_system"
+        );
+        assert_eq!(
+            core.psf("sys", 256).expect_err("out of range").code,
+            "voxel"
         );
     }
 }
