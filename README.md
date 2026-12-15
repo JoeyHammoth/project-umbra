@@ -73,15 +73,14 @@ The default scene pairs the reconstructed density (left) with the scan for local
 
 ## Quick start
 
-Prerequisites: stable Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` matching `Cargo.lock`, and Node.js 20.19+ or 22.12+ (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
+Prerequisites: stable Rust with the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` matching `Cargo.lock`, Node.js 20.19+ or 22.12+, GNU Make, and Chrome or Chromium for the browser gate (see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 
 ```bash
 git clone https://github.com/JoeyHammoth/project-umbra.git
-cd project-umbra && cargo test --workspace
-```
-
-```bash
-cd web && npm ci && npm run dev
+cd project-umbra
+make setup
+make check
+cd web && npm run dev
 ```
 
 Open <http://localhost:5173/project-umbra/>. The page assembles the default scene
@@ -143,9 +142,12 @@ per branch, a conventional commit subject, and PRs that state acceptance
 criteria and evidence. Run the gates before you push:
 
 ```bash
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cd web && npm test && npm run typecheck && npm run build
+make check
 ```
+
+The [`Makefile`](Makefile) is the authoritative gate list; CI calls the same
+targets. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for prerequisites and
+narrower targets.
 
 New here? Look for [`good first issue`](https://github.com/JoeyHammoth/project-umbra/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
 for something sized to an evening, or [`help wanted`](https://github.com/JoeyHammoth/project-umbra/issues?q=is%3Aopen+label%3A%22help+wanted%22)

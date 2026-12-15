@@ -22,15 +22,53 @@ need it. The native setup below remains the path for a full local toolchain.
 | Rust | stable (pinned by `rust-toolchain.toml`) | compute core |
 | `wasm32-unknown-unknown` target | — | building `umbra-wasm` |
 | Node.js | 20.19+ or 22.12+ (22 LTS used in CI) | front end — Vite 8's `engines` floor |
+| GNU Make | available on `PATH` (see below on Windows) | `make` targets |
+| Chrome or Chromium | on `PATH` or set `CHROME_PATH` | browser round-trip check |
 | `wasm-bindgen-cli` | 0.2.130 | local `.wasm` bundles |
 | Python | 3.10+ | reference oracle and table generation |
 
+On Windows Git Bash, install GNU Make first and reopen the shell:
+
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+choco install make           # or: winget install ezwinports.make
 ```
 
+Then install the remaining toolchain and dependencies from the repository root:
+
+```bash
+make setup
+```
+
+`make setup` adds the `wasm32-unknown-unknown` target, installs
+`wasm-bindgen-cli` 0.2.130 when the version on `PATH` does not match, and runs
+`npm ci` in `web/`.
+
 ## Commands
+
+The gate list lives in the root [`Makefile`](../Makefile) and is the same list CI
+runs. `make check` from the repository root runs every gate:
+
+```bash
+make check          # fmt, lint, native tests, licensing, assets, links, web gates
+make setup          # install the toolchain pieces and web dependencies
+make fmt
+make lint
+make test
+make licensing
+make assets
+make links
+make web            # web-test, web-build, web-budget, web-browser
+make web-browser    # needs Chrome on PATH or CHROME_PATH
+```
+
+Set `CHROME_PATH` when Chrome is not on `PATH`; on Git Bash the usual value is
+`/c/Program Files/Google/Chrome/Application/chrome.exe`:
+
+```bash
+CHROME_PATH="/c/Program Files/Google/Chrome/Application/chrome.exe" make web-browser
+```
+
+The individual development commands below are still useful while working.
 
 ```bash
 # Rust
@@ -101,32 +139,27 @@ preserved file.
 
 ## CI
 
+The root `Makefile` is authoritative: `make check` from the repository root is
+the local equivalent of the required gates, and CI calls the same targets.
+
 `.github/workflows/ci.yml` runs on every push and PR:
 
-1. `cargo fmt --all --check`
-2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace`
-4. `cargo build -p umbra-wasm --target wasm32-unknown-unknown`
-5. `bash tools/check-licensing.sh` — every manifest declares a licence; every
-   non-Rust file under `crates/*/tests/` is registered in
-   `tools/fixture-origins.txt` (a `third-party` fixture must also be named in
-   `THIRD-PARTY-NOTICES.md`, where its notice lives); and every file under
-   `web/public/` is covered by a row of the spec's §8.4 asset inventory whose
-   licence is one this repo may ship; and every file under `docs/assets/` is
-   registered in `tools/doc-asset-origins.txt` as `captured` (a screenshot of
-   this app, with how to reproduce the view), `generated`, or `third-party` with
-   a notice in `THIRD-PARTY-NOTICES.md`
-6. `bash tools/check-assets.sh` — every versioned asset directory matches its
-   `manifest.json`: listed files exist at the recorded byte length and SHA-256,
-   nothing unlisted has appeared beside them, and a manifest that cannot be
-   parsed in full fails rather than silently checking nothing
-7. `npm install --no-audit --no-fund && npm run build` in `web/`
-8. `node tools/check-links.mjs` — the **Docs links** workflow
-   (`.github/workflows/docs-check.yml`) checks every relative Markdown path in
-   the tracked files on each PR, with no network request. A bare page name in
-   `docs/wiki/` resolves to `<name>.md`, as GitHub's wiki does. External URLs
-   are checked by the same script with `--external` on the weekly schedule
-   only; that run is a report, not a merge gate (ADR 0004).
+1. **Rust gates** — `make fmt`, `make lint`, `make test`, then the portfolio and
+   scan benchmarks and a standalone `umbra-wasm` release build.
+2. **Licensing** — `make licensing`, which runs `bash tools/check-licensing.sh`:
+   every manifest declares a licence; every non-Rust file under
+   `crates/*/tests/` is registered in `tools/fixture-origins.txt` (a
+   `third-party` fixture must also be named in `THIRD-PARTY-NOTICES.md`); every
+   file under `web/public/` is covered by spec §8.4; and every file under
+   `docs/assets/` is registered in `tools/doc-asset-origins.txt`.
+3. **Asset integrity** — `make assets`, which runs `bash tools/check-assets.sh`:
+   every versioned asset directory matches its `manifest.json`.
+4. **Web build** — `make web-test`, `make web-build`, `make web-budget` and
+   `make web-browser`; then a Lighthouse accessibility audit on the built page.
+5. **Docs links** — `.github/workflows/docs-check.yml` runs the `make links`
+   target (`node tools/check-links.mjs`), checking every relative Markdown path
+   on each PR with no network request. External URLs are checked by the same
+   script with `--external` on the weekly schedule only (ADR 0004).
 
 Gates are not advisory: fix the cause, never the assertion.
 
@@ -250,5 +283,11 @@ or the citation is wrong — both are worth stopping for.
   this repo vendors a compiler.
 - **`wasm-bindgen` version mismatch** — the CLI must match the `wasm-bindgen`
   crate version; reinstall with the version from `Cargo.lock`.
+- **`make: command not found` on Windows** — install GNU Make with
+  `choco install make` (or `winget install ezwinports.make`), then reopen Git
+  Bash.
+- **`no Chrome found` from `make web-browser`** — set `CHROME_PATH` to the
+  Chrome or Chromium executable, for example
+  `CHROME_PATH="/c/Program Files/Google/Chrome/Application/chrome.exe" make web-browser`.
 - **Blank page on GitHub Pages** — the build must use the `/project-umbra/` base
   path. Cloudflare Pages deployments set `UMBRA_BASE=/`.
