@@ -167,6 +167,8 @@ type BuildState =
       status: 'ok';
       /** The content key the worker holds the operator under. */
       systemKey: string;
+      /** Which wasm build the worker loaded: chosen by the SIMD probe. */
+      module: 'simd' | 'scalar' | null;
       rows: number;
       cols: number;
       /** Voxels per row, as the rasteriser laid them out. */
@@ -708,6 +710,7 @@ export function App() {
           setState({
             status: 'ok',
             systemKey: build.systemKey,
+            module: build.module ?? null,
             rows: build.rows,
             cols: build.cols,
             grid: build.grid[0],
@@ -1294,6 +1297,19 @@ export function App() {
         <h2 id="compute">Compute</h2>
         <p role="status" data-testid="build-status">
           {describe(state, cache)}
+        </p>
+        <p
+          className="detail"
+          data-testid="module"
+          data-module={state.status === 'ok' ? (state.module ?? 'unknown') : 'unknown'}
+        >
+          {state.status === 'ok'
+            ? state.module === 'simd'
+              ? 'WASM module: SIMD (simd128), selected because this browser validated the probe.'
+              : state.module === 'scalar'
+                ? 'WASM module: scalar fallback, selected because this browser refused the SIMD probe.'
+                : 'WASM module: the worker did not report which build it loaded.'
+            : 'WASM module: loading…'}
         </p>
         <p>
           The first five stages run in a Web Worker against the Rust core

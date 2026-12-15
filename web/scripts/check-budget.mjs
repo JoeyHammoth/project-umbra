@@ -114,6 +114,18 @@ function main() {
     console.error('no umbra_wasm*.wasm in dist/assets: the core did not reach the build');
     process.exit(1);
   }
+  // Both builds ship so the worker can fall back when WebAssembly.validate
+  // refuses the SIMD probe. A build that silently dropped one would pass the
+  // total-size budget while leaving the fallback broken, so each must exist.
+  const simd = cores.filter((name) => name.startsWith('umbra_wasm_simd'));
+  const scalar = cores.filter((name) => name.startsWith('umbra_wasm_scalar'));
+  if (simd.length === 0 || scalar.length === 0) {
+    console.error(
+      `dist/assets holds simd=${simd.length} and scalar=${scalar.length} wasm modules; ` +
+        'both the simd128 build and the scalar fallback must ship',
+    );
+    process.exit(1);
+  }
   const wasm = cores.reduce((total, name) => total + gzipSize(path.join(assets, name)), 0);
   report(
     'wasm core',

@@ -7,11 +7,14 @@
  * also what keeps the task contract testable under `node --test`.
  */
 
-import init, { ComputeCore, api_version } from '../wasm/umbra_wasm.js';
-
 import { BUS_API_VERSION } from './bus.ts';
 import { handleTask } from './handler.ts';
+import type { ComputeCore } from './handler.ts';
+import { supportsSimd } from './module.ts';
 import type { TaskEvent, TaskRequest } from './protocol.ts';
+
+/** Which wasm build this worker loaded. */
+type Backend = 'simd' | 'scalar';
 
 // A dedicated worker's global scope. Declared narrowly rather than pulling in
 // the `webworker` lib, which conflicts with the DOM lib the rest of the app
@@ -25,15 +28,21 @@ declare const self: {
  * The core, or the reason there is none.
  *
  * Boot is memoised so N queued tasks pay for one module fetch, and a failure
- * stays a failure: retrying `init()` after a version mismatch would just fail
- * again, so the fault is cached alongside the promise.
+ * stays a failure: retrying init() after a version mismatch would just fail
+ * again, so the fault is cached alongside the promise. The probe runs once, at
+ * boot, so no mid-session switch can swap the module under a held operator.
  */
-let core: Promise<ComputeCore> | null = null;
+let core: Promise<{ core: ComputeCore; backend: Backend }> | null = null;
 
-function boot(): Promise<ComputeCore> {
+function boot(): Promise<{ core: ComputeCore; backend: Backend }> {
   core ??= (async () => {
-    await init();
-    const actual = api_version();
+    const backend: Backend = supportsSimd() ? 'simd' : 'scalar';
+    const glue =
+      backend === 'simd'
+        ? await import('../wasm-simd/umbra_wasm_simd.js')
+        : await import('../wasm-scalar/umbra_wasm_scalar.js');
+    await glue.default();
+    const actual = glue.api_version();
     if (actual !== BUS_API_VERSION) {
       // A stale cached module is always fatal. Computing physics under a
       // mismatched contract would silently produce the wrong answer, which is
@@ -42,7 +51,7 @@ function boot(): Promise<ComputeCore> {
         `api_version: the client expects ${BUS_API_VERSION} but this module speaks ${actual}`,
       );
     }
-    return new ComputeCore();
+    return { core: new glue.ComputeCore() as unknown as ComputeCore, backend };
   })();
   return core;
 }
@@ -52,7 +61,8 @@ self.onmessage = async (event: MessageEvent<TaskRequest>) => {
   const id = request?.id ?? 'unknown';
   let reply: TaskEvent;
   try {
-    reply = handleTask(await boot(), request);
+    const loaded = await boot();
+    reply = handleTask(loaded.core, request, { module: loaded.backend });
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     const [head, ...rest] = text.split(': ');

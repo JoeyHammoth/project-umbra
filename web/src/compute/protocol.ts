@@ -145,6 +145,12 @@ export interface Results {
      * operator rather than from a second parse of the scene in JavaScript.
      */
     grid: [number, number];
+    /**
+     * Which wasm build the worker loaded: `simd` when `WebAssembly.validate`
+     * accepted the `simd128` probe, `scalar` otherwise. Absent when a caller
+     * uses the handler without a module, as the unit tests do.
+     */
+    module?: 'simd' | 'scalar';
   };
   EXPECTED: { lambda: ArrayBufferView };
   SIMULATE: { counts: Uint32Array };

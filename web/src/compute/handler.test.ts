@@ -292,6 +292,16 @@ test('build system returns the operator shape and has nothing to transfer', () =
   assert.deepEqual(core.calls, ['build content-key {"id":"x"}']);
 });
 
+test('BUILD_SYSTEM reports which wasm module the worker loaded', () => {
+  const core = new FakeCore();
+  const event = handleTask(core, request('BUILD_SYSTEM', { sceneJson: '{}' }), {
+    module: 'scalar',
+  });
+
+  const { result } = asResult<{ module?: string }>(event);
+  assert.equal(result.module, 'scalar', 'the probe choice crosses the boundary');
+});
+
 test('expected hands back the very buffer the worker allocated', () => {
   const core = new FakeCore();
   const event = handleTask(
