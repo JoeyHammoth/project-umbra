@@ -45,7 +45,7 @@ make setup
 
 ## Commands
 
-The gate list lives in the root [`Makefile`](Makefile) and is the same list CI
+The gate list lives in the root [`Makefile`](../Makefile) and is the same list CI
 runs. `make check` from the repository root runs every gate:
 
 ```bash
