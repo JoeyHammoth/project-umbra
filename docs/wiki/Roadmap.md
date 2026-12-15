@@ -20,11 +20,13 @@ roadmap of record.
 
 ## Where it stands
 
-M0–M2 are complete. M3 is closing out: the scan, the sequential test and the
-uncertainty machinery are in the shipped app, and the look-elsewhere rate
-criterion passes on the plane and on the volume. M4 (inference, design,
-visibility) is the frontier and M5/M6 are partly built along the way — the app you
-can open today is the M5 deliverable in progress.
+M0–M4 are complete: the look-elsewhere rate criterion passes on the plane and on
+the volume, and A7, A9 and A10 are ticked in the roadmap. M5 (web experience) and
+M6 (hardening) are in progress — the app you can open today is the M5 deliverable
+in progress. Open M5 items are SIMD/non-SIMD module selection, the
+Detect/Design/Characterise views, the corner plot and posterior volume, and
+WebGPU degraded mode. Open M6 items are the Lighthouse 100/100 gate, benchmark
+regression thresholds and a published calibration report.
 
 ## Dependencies, in words
 
