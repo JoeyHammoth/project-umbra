@@ -117,6 +117,7 @@ and the budgets.
 | [docs/PHYSICS.md](docs/PHYSICS.md) | Forward model, constants, fidelity levels, documented approximations |
 | [docs/ALGORITHMS.md](docs/ALGORITHMS.md) | The A1–A13 portfolio, what each buys, current status |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Milestones M0–M6 with exit criteria |
+| [docs/calibration](docs/calibration) | Calibration verdicts and recorded reports (LEE, SBC, bootstrap, posterior) |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, CI, offline tooling |
 | [docs/adr](docs/adr) | Architecture decision records |
 | [GLOSSARY.md](GLOSSARY.md) | Domain vocabulary used in code, issues and docs |
