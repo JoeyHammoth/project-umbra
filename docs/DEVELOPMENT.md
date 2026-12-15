@@ -27,6 +27,10 @@ cargo bench -p umbra-stats --bench scan        # A6 scan vs its spec §5.11 budg
 cargo bench -p umbra-stats --bench lee         # LEE calibration campaign (weekly/dispatch in CI)
 cargo build -p umbra-wasm --target wasm32-unknown-unknown --release
 
+# Docs
+node tools/check-links.mjs                   # relative Markdown links (no network)
+node tools/check-links.mjs --external        # external URLs (weekly schedule only)
+
 # Web
 cd web
 npm ci                                       # lockfile committed
@@ -102,6 +106,12 @@ preserved file.
    nothing unlisted has appeared beside them, and a manifest that cannot be
    parsed in full fails rather than silently checking nothing
 7. `npm install --no-audit --no-fund && npm run build` in `web/`
+8. `node tools/check-links.mjs` — the **Docs links** workflow
+   (`.github/workflows/docs-check.yml`) checks every relative Markdown path in
+   the tracked files on each PR, with no network request. A bare page name in
+   `docs/wiki/` resolves to `<name>.md`, as GitHub's wiki does. External URLs
+   are checked by the same script with `--external` on the weekly schedule
+   only; that run is a report, not a merge gate (ADR 0004).
 
 Gates are not advisory: fix the cause, never the assertion.
 
